@@ -34,6 +34,8 @@ public sealed class ScoreProject
     /// <summary>The TAB's instrument (Guitar, Banjo or Mandolin) and its strings' pitches when not in standard tuning.</summary>
     public string TabInstrument { get; set; } = "Guitar";
     public List<int>? TabTuning { get; set; }
+    /// <summary>Rests deleted from the voice staff: time left to fill (from, in sixteenths from the start, and how long).</summary>
+    public List<MelodyGap> Gaps { get; set; } = [];
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -45,6 +47,12 @@ public sealed class ScoreProject
         try { return JsonSerializer.Deserialize<ScoreProject>(json) ?? throw new InvalidDataException("The file is empty."); }
         catch (JsonException e) { throw new InvalidDataException("This is not a SimpleMusic Pro file.", e); }
     }
+}
+
+/// <summary>Time in the voice staff with no note and no rest drawn while editing: a rest deleted, to be filled.</summary>
+public sealed record MelodyGap(long Start, int Length)
+{
+    public long End => Start + Length;
 }
 
 /// <summary>
@@ -155,6 +163,7 @@ public sealed class ScoreSession
         return new ScoreDocument
         {
             Title = Project.Title, Subtitle = Project.Subtitle, Tempo = Midi.TempoAt(0),
+            Gaps = GapsByBar(bars),
             Bars = bars, ShowVoice = Project.ShowVoice, Rhythm = lane, Chords = chords, Lyrics = lyrics, Tab = tab,
         };
     }
@@ -214,6 +223,7 @@ public sealed class ScoreSession
         {
             result = edit(notes);
             p.Melody = [.. notes.OrderBy(n => n.Start)];
+            p.Gaps = Tidy(p.Gaps, notes);
             if (p.ShowTab && changed?.Invoke(result) is (var bar, var position, var length)) Retab(p, notes, bar, position, length);
         });
         return result;
@@ -246,7 +256,7 @@ public sealed class ScoreSession
         var tuning = Tuning();
         foreach (var note in notes.Where(n => n.Start >= from && n.Start < to))
             foreach (var (str, fret) in instrument.Place(note.Pitches, tuning))
-                p.Tab.Add(new TabNote(bar, (int)(note.Start - bars[bar].Start), str, fret));
+                p.Tab.Add(new TabNote(bar, (int)(note.Start - bars[bar].Start), str, fret, InBar(note, bars[bar])));
         p.Tab = [.. p.Tab.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
     }
 
@@ -258,9 +268,12 @@ public sealed class ScoreSession
         var tab = new List<TabNote>();
         foreach (var note in Melody())
             if (BarOf(note.Start) is (var bar, var position))
-                foreach (var (str, fret) in instrument.Place(note.Pitches, tuning)) tab.Add(new TabNote(bar, position, str, fret));
+                foreach (var (str, fret) in instrument.Place(note.Pitches, tuning)) tab.Add(new TabNote(bar, position, str, fret, InBar(note, Bars()[bar])));
         return [.. tab.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
     }
+
+    /// <summary>A note's length for the TAB: as long as it is, up to the end of its bar.</summary>
+    private static int InBar(MelodyNote note, Measure bar) => (int)Math.Min(note.Length, bar.Start + bar.Length - note.Start);
 
     /// <summary>Writes the whole TAB again from the melody's notes, in the place of the numbers there; one step.</summary>
     public void TakeTabFromNotes() => Change(p => p.Tab = TabFromNotes());
@@ -331,7 +344,7 @@ public sealed class ScoreSession
     }
 
     /// <summary>Writes a fret number on a string at a place (in the place of the one there), as one step.</summary>
-    public TabNote SetTab(int bar, int position, int @string, int fret)
+    public TabNote SetTab(int bar, int position, int @string, int fret, int length = 0)
     {
         Place(bar, position);   // inside the bar
         var instrument = Instrument();
@@ -340,10 +353,22 @@ public sealed class ScoreSession
         TabNote note = null!;
         Change(p =>
         {
-            note = lane.Set(bar, position, @string, fret);
+            note = lane.Set(bar, position, @string, fret, length > 0 ? Math.Min(length, Bars()[bar].Length - position) : 0);
             p.Tab = [.. lane.Notes.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
         });
         return note;
+    }
+
+    /// <summary>Gives the TAB's place a length (cut to fit the bar), as one step; returns the length given.</summary>
+    public int SetTabLength(int bar, int position, int length)
+    {
+        length = Math.Min(length, Bars()[bar].Length - position);
+        Change(p =>
+        {
+            for (int i = 0; i < p.Tab.Count; i++)
+                if (p.Tab[i].Bar == bar && p.Tab[i].Position == position) p.Tab[i] = p.Tab[i] with { Length = length };
+        });
+        return length;
     }
 
     /// <summary>Takes away the fret number on a string at a place, as one step.</summary>
@@ -351,7 +376,48 @@ public sealed class ScoreSession
         Change(p => p.Tab.RemoveAll(n => n.Bar == bar && n.Position == position && n.String == @string));
 
     /// <summary>Goes back to the voice track's notes, as they are in the MIDI file; one step.</summary>
-    public void TakeNotesFromMidi() => Change(p => p.Melody = null);
+    public void TakeNotesFromMidi() => Change(p => { p.Melody = null; p.Gaps = []; });
+
+    /// <summary>
+    /// Deletes the rest at a place of the voice staff: its time becomes a gap, shown while editing as places to fill
+    /// (and written as a rest on paper); one step. Returns false when no rest starts there.
+    /// </summary>
+    public bool DeleteRest(int bar, int position)
+    {
+        var (moment, _) = Place(bar, position);
+        var built = Project.Melody is null ? Bars() : Quantizer.Rewrite(Bars(), Project.Melody);
+        if (built[bar].Items.FirstOrDefault(i => i.Start == position && i.IsRest) is not { } rest) return false;
+        var notes = Melody();
+        Change(p => p.Gaps = Tidy([.. p.Gaps, new MelodyGap(moment, rest.Length)], notes));
+        return true;
+    }
+
+    /// <summary>Gaps joined where they touch, and cut back where notes sound.</summary>
+    private static List<MelodyGap> Tidy(IEnumerable<MelodyGap> gaps, IReadOnlyList<MelodyNote> notes)
+    {
+        var free = new SortedSet<long>();
+        foreach (var g in gaps)
+            for (long t = g.Start; t < g.End; t++)
+                if (!notes.Any(n => t >= n.Start && t < n.End)) free.Add(t);
+        var tidy = new List<MelodyGap>();
+        foreach (long t in free)
+            if (tidy.Count > 0 && tidy[^1].End == t) tidy[^1] = tidy[^1] with { Length = tidy[^1].Length + 1 };
+            else tidy.Add(new MelodyGap(t, 1));
+        return tidy;
+    }
+
+    /// <summary>The gaps as stretches of bars (one split at a bar line becomes two).</summary>
+    private List<(int Bar, int Position, int Length)> GapsByBar(IReadOnlyList<Measure> bars)
+    {
+        var list = new List<(int, int, int)>();
+        foreach (var g in Project.Gaps)
+            for (int k = 0; k < bars.Count; k++)
+            {
+                long from = Math.Max(g.Start, bars[k].Start), to = Math.Min(g.End, bars[k].Start + bars[k].Length);
+                if (from < to) list.Add((k, (int)(from - bars[k].Start), (int)(to - from)));
+            }
+        return list;
+    }
 
     /// <summary>Writes a syllable at a place (empty text takes it away), as one step. Returns it, or null when taken away.</summary>
     public LyricMark? SetLyric(int bar, int position, string text, bool hyphen)

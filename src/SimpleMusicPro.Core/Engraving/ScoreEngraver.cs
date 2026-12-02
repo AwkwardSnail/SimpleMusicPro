@@ -17,6 +17,8 @@ public sealed record ScoreOptions
     /// while editing, so that every bar is there to put strums and chords in.
     /// </summary>
     public bool JoinEmptyBars { get; init; } = true;
+    /// <summary>Leaves out the rests of the voice staff's gaps (rests deleted while editing); on paper they are written.</summary>
+    public bool HideGaps { get; init; }
 
     // Kept for the simple overload that takes bars alone.
     public string Title { get; init; } = "";
@@ -82,8 +84,9 @@ public static class ScoreEngraver
     // The words under the voice staff, in staff spaces: the letters' size, the room the line adds, where its baseline
     // stands below the staff's top line, and the room after a word and after a syllable followed by a hyphen.
     private const double LyricSize = 1.9, LyricRowHeight = 2.2, LyricBaseline = 7.8, WordGap = 0.9, HyphenGap = 1.9;
-    // The guitar TAB, in staff spaces: the gap between its strings, the fret numbers' size, and the room above and below it.
-    private const double TabGap = 1.45, TabNumberSize = 1.55, TabAbove = 0.4, TabBelow = 1.6;
+    // The TAB, in staff spaces: the gap between its strings, the fret numbers' size, the room above and below it (with
+    // the stems of its rhythm), and where those stems start under its lowest string and how long they are.
+    private const double TabGap = 1.45, TabNumberSize = 1.55, TabAbove = 0.4, TabBelow = 4.2, TabStemGap = 0.6, TabStemLength = 2.3;
 
     private static readonly PathStyle Ink = new() { Fill = PdfColor.Black };
     private static readonly PdfColor White = new(255, 255, 255);
@@ -579,6 +582,7 @@ public static class ScoreEngraver
                 if (b.MultiRest > 1) DrawMultiRest(canvas, b.MultiRest, barX, width, top, ss);
                 foreach (var p in b.Items)
                 {
+                    if (o.HideGaps && p.Item.IsRest && score.InGap(b.Index, p.Item.Start, p.Item.Length)) continue;
                     var bounds = DrawItem(canvas, p, b, Xof(p.Fixed, p.Stretch), top, ss, barX, width);
                     itemMaps.Add(new ItemMap(page, LaneKind.Voice, b.Index, p.Item.Start, p.Item.Length, bounds));
                 }
@@ -624,17 +628,27 @@ public static class ScoreEngraver
                 }
             if (tab)
             {
-                // Each fret number on its string, centred under the notes above, the string broken behind it.
+                // Each fret number on its string, centred under the notes above, the string broken behind it; a whole
+                // note's numbers circled.
+                var tabPlaces = b.Tab.Select(n => n.Position).Distinct().Order().ToList();
+                var tabLengths = tabPlaces.ToDictionary(p => p, p => TabLength(b, p, tabPlaces));
+                double TabX(int position)
+                {
+                    var c = b.Columns.First(c => c.Position == position);
+                    return Xof(c.Fixed, c.Stretch) + ChordCentre * ss;
+                }
                 foreach (var note in b.Tab)
                 {
-                    var col = b.Columns.First(c => c.Position == note.Position);
                     string text = note.Fret.ToString();
-                    double w = canvas.MeasureText(text, numberStyle), cx = Xof(col.Fixed, col.Stretch) + ChordCentre * ss, sy = tabTop + (note.String - 1) * gap;
+                    double w = canvas.MeasureText(text, numberStyle), cx = TabX(note.Position), sy = tabTop + (note.String - 1) * gap;
                     canvas.Rectangle(cx - w / 2 - 0.15 * ss, sy - 0.62 * gap, w + 0.3 * ss, 1.24 * gap, White);
                     canvas.Text(cx - w / 2, sy + 0.36 * TabNumberSize * ss, text, numberStyle);
+                    if (tabLengths[note.Position] >= 16) Circle(canvas, cx, sy, Math.Max(w / 2 + 0.35 * ss, 0.62 * gap), 0.62 * gap, 0.11 * ss);
                     itemMaps.Add(new ItemMap(page, LaneKind.Tab, b.Index, note.Position, 0,
                         new PdfRect(cx - Math.Max(w, 1.2 * ss) / 2 - 0.2 * ss, sy - 0.5 * gap, Math.Max(w, 1.2 * ss) + 0.4 * ss, gap), note.String));
                 }
+                DrawTabRhythm(canvas, b, tabPlaces, tabLengths, TabX, p => tabTop + (b.Tab.Where(n => n.Position == p).Max(n => n.String) - 1) * gap,
+                    tabBottom + TabStemGap * ss, ss);
                 double end = barX + width;
                 if (b.LastIndex == score.Bars.Count - 1)
                 {
@@ -834,6 +848,75 @@ public static class ScoreEngraver
         if (h.Dotted) Place(canvas, "augmentationDot", x + w + 0.35 * ss, baseY - 0.4 * ss, ss);
         if (h.Accent) Place(canvas, "articAccentBelow", x + (w - Bravura.Get("articAccentBelow").Advance * ss) / 2, baseY + half + (h.TiedToNext ? 2.2 : 1.5) * ss, ss);
         return new PdfRect(x - 0.3 * ss, baseY - StemLength * ss - 0.3 * ss, w + 0.6 * ss, (StemLength + 1.0) * ss + half);
+    }
+
+    /// <summary>
+    /// How long a place of the TAB lasts, as a length there is a symbol for: its own length, cut to fit the bar (for
+    /// numbers saved before the TAB had a rhythm, until the TAB's next place or the end of the bar).
+    /// </summary>
+    private static int TabLength(PlacedBar b, int position, List<int> places)
+    {
+        int own = b.Tab.Where(n => n.Position == position).Max(n => n.Length);
+        int length = own > 0 ? Math.Min(own, b.Measure.Length - position) : places.FirstOrDefault(p => p > position, b.Measure.Length) - position;
+        return new[] { 16, 12, 8, 6, 4, 3, 2, 1 }.FirstOrDefault(l => l <= length, 1);
+    }
+
+    /// <summary>
+    /// The TAB's rhythm, the numbers standing for noteheads: nothing for a half note (or a whole, circled); for a
+    /// quarter a stem from just under the place's lowest number down past the TAB's lowest string, and a flag for an
+    /// eighth or two for a sixteenth, or beams joining those of a beat; a dot after a dotted one.
+    /// </summary>
+    private static void DrawTabRhythm(PageCanvas canvas, PlacedBar b, List<int> places, Dictionary<int, int> lengths, Func<int, double> xOf,
+        Func<int, double> lowestNumberY, double stemTop, double ss)
+    {
+        double stemEnd = stemTop + TabStemLength * ss;
+        const double underNumber = 0.85;   // where a stem starts under its number, in staff spaces
+        int beat = b.Measure.Beat;
+        static int Flags(int length) => length == 1 ? 2 : length <= 3 ? 1 : 0;
+        static bool Dotted(int length) => length is 3 or 6 or 12;
+
+        // Eighths and sixteenths one after another in a beat are beamed together.
+        var groups = new List<List<int>>();
+        foreach (int p in places)
+        {
+            int l = lengths[p];
+            if (Flags(l) > 0 && groups.Count > 0 && groups[^1] is { } g && g[^1] + lengths[g[^1]] == p && g[^1] / beat == p / beat && Flags(lengths[g[^1]]) > 0)
+                g.Add(p);
+            else groups.Add([p]);
+        }
+        foreach (var g in groups)
+        {
+            bool beamed = g.Count > 1;
+            foreach (int p in g)
+            {
+                int l = lengths[p];
+                double x = xOf(p);
+                if (l >= 8)
+                {
+                    // A half note (or longer): the number alone; a dot after the number on the lowest string.
+                    if (Dotted(l)) Place(canvas, "augmentationDot", x + 1.0 * ss, lowestNumberY(p) + 0.2 * ss, ss);
+                    continue;
+                }
+                canvas.Line(new PdfPoint(x, lowestNumberY(p) + underNumber * ss), new PdfPoint(x, stemEnd), Stem * ss);
+                if (!beamed && Flags(l) > 0) Place(canvas, Flags(l) == 1 ? "flag8thDown" : "flag16thDown", x - Stem * ss / 2, stemEnd, ss);
+                if (Dotted(l)) Place(canvas, "augmentationDot", x + (beamed ? 0.45 : 1.1) * ss, stemEnd - 0.9 * ss, ss);
+            }
+            if (beamed)
+                BeamBars(canvas, g.Select(p => (xOf(p) - Stem * ss / 2, Flags(lengths[p]))).ToList(), _ => stemEnd, up: false, ss);
+        }
+    }
+
+    /// <summary>An ellipse's outline, around a whole note's fret number.</summary>
+    private static void Circle(PageCanvas canvas, double cx, double cy, double rx, double ry, double width)
+    {
+        const double k = 0.5523;   // a quarter of a circle as one Bézier curve
+        canvas.Path([
+            new('M', new PdfPoint(cx + rx, cy)),
+            new('C', new PdfPoint(cx, cy + ry), new PdfPoint(cx + rx, cy + k * ry), new PdfPoint(cx + k * rx, cy + ry)),
+            new('C', new PdfPoint(cx - rx, cy), new PdfPoint(cx - k * rx, cy + ry), new PdfPoint(cx - rx, cy + k * ry)),
+            new('C', new PdfPoint(cx, cy - ry), new PdfPoint(cx - rx, cy - k * ry), new PdfPoint(cx - k * rx, cy - ry)),
+            new('C', new PdfPoint(cx + rx, cy), new PdfPoint(cx + k * rx, cy - ry), new PdfPoint(cx + rx, cy - k * ry)),
+            new('Z', default)], new PathStyle { Stroke = PdfColor.Black, StrokeWidth = width });
     }
 
     /// <summary>The stems and beams of beamed strums: the stems end level, at a stem length above the slashes.</summary>

@@ -103,6 +103,11 @@ public class FrettingTests
             Assert.Equal([(8, 1, 3)], Numbers(session));
             session.TakeTabFromNotes();
             Assert.Equal([(0, 2, 1), (4, 1, 0), (8, 1, 3)], Numbers(session));
+            Assert.All(session.Project.Tab, t => Assert.Equal(4, t.Length));   // the notes' own lengths, to start with
+            Assert.Equal(2, session.SetTabLength(0, 4, 2));                     // then the TAB's own
+            Assert.Equal(2, session.Project.Tab.Single(t => t.Position == 4).Length);
+            Assert.Equal(4, session.SetTabLength(0, 8, 16));                    // cut to fit the bar
+            session.Undo();
             session.SetNotePitch(0, 4, 62, flats: false);                // D4: B string, 3rd fret
             Assert.Equal([(0, 2, 1), (4, 2, 3), (8, 1, 3)], Numbers(session));
             session.RemoveNote(0, 8);

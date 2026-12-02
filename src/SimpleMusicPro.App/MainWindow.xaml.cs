@@ -315,7 +315,7 @@ public partial class MainWindow : Window
             _updating = false;
             return;
         }
-        _session.Change(p => { p.VoiceTrack = track; p.Melody = null; });
+        _session.Change(p => { p.VoiceTrack = track; p.Melody = null; p.Gaps = []; });
         _selected = null;
         Refresh();
     }
@@ -385,6 +385,15 @@ public partial class MainWindow : Window
     private void DeleteNote(ItemMap sel)
     {
         if (_session is null) return;
+        if (_session.NoteAt(sel.Bar, sel.Position) is null)
+        {
+            // A rest: its time is left empty, with red shapes for the places to fill.
+            if (!_session.DeleteRest(sel.Bar, sel.Position)) return;
+            _selected = null;
+            Refresh();
+            Show("Rest deleted: the red shapes show the time to fill. Point at the bar to put notes there. Undo brings the rest back.");
+            return;
+        }
         _session.RemoveNote(sel.Bar, sel.Position);
         _selected = null;
         Refresh();
@@ -440,6 +449,14 @@ public partial class MainWindow : Window
             Show(changed.Length < length
                 ? $"Only a {LengthName(changed.Length)} fits before the end of the bar, so the strum is that long."
                 : $"Changed to {Article(LengthName(changed.Length))} {LengthName(changed.Length)}{(changed.Rest ? " rest" : "")}.");
+        }
+        else if (_selected is { Lane: LaneKind.Tab } number && _session is not null)
+        {
+            int length = _session.SetTabLength(number.Bar, number.Position, StrumLength);
+            Refresh();
+            _selected = _engraved?.Items.FirstOrDefault(i => i.Lane == LaneKind.Tab && i.Bar == number.Bar && i.Position == number.Position && i.String == number.String);
+            DrawOverlays();
+            Show($"The TAB's place is now {Article(LengthName(length))} {LengthName(length)}.");
         }
         else DrawOverlays();   // the shapes say what they will add
     }
@@ -529,7 +546,7 @@ public partial class MainWindow : Window
 
         _score = _session.Build();
         // While editing, every bar is drawn, empty or not, so each can take strums.
-        _engraved = ScoreEngraver.Engrave(_score, new ScoreOptions { JoinEmptyBars = false });
+        _engraved = ScoreEngraver.Engrave(_score, new ScoreOptions { JoinEmptyBars = false, HideGaps = true });
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         for (int p = 0; p < _engraved.Pdf.PageCount; p++)
         {
@@ -602,7 +619,60 @@ public partial class MainWindow : Window
                 $"Add words here (bar {_score.Bars[plus.Bar].Number}, {BeatName(plus.Position)})", () => OpenLyricEditor(p.Bar, p.Position));
         }
 
+        DrawGaps();
         BuildHoverDots();
+    }
+
+    /// <summary>The red marks of the gaps drawn on the middle line, with their bars (hidden while that bar's shapes are out).</summary>
+    private readonly List<(FrameworkElement Mark, int Bar)> _gapMarks = [];
+
+    /// <summary>The places of a bar's tree (their indexes) that fill its gaps: the longest that fit, one after another.</summary>
+    private List<int> GapPlaces(List<PlaceNode> tree, int barIndex)
+    {
+        var places = new List<int>();
+        if (_score is null) return places;
+        foreach (var (b, position, length) in _score.Gaps)
+        {
+            if (b != barIndex) continue;
+            int at = position, end = position + length;
+            while (at < end)
+            {
+                int index = -1;
+                for (int i = 0; i < tree.Count; i++)
+                    if (tree[i].Start == at && tree[i].Start + tree[i].Length <= end && (index < 0 || tree[i].Length > tree[index].Length)) index = i;
+                if (index < 0) break;
+                places.Add(index);
+                at += tree[index].Length;
+            }
+        }
+        return places;
+    }
+
+    /// <summary>
+    /// The voice staff's gaps (rests deleted): red shapes on the middle line, one for each of the longest places of
+    /// the bar's tree that fill the gap. Pointing at the bar brings them to the line or space under the mouse, to click.
+    /// </summary>
+    private void DrawGaps()
+    {
+        _gapMarks.Clear();
+        if (_engraved is null || _score is null || !_score.ShowVoice) return;
+        foreach (int barIndex in _score.Gaps.Select(g => g.Bar).Distinct())
+        {
+            var bar = _engraved.Bars.FirstOrDefault(b => b.Bar == barIndex);
+            var band = _engraved.Bands.FirstOrDefault(b => b.Lane == LaneKind.Voice && b.FirstBar <= barIndex && barIndex <= b.LastBar);
+            if (bar is null || band is null || bar.Page != band.Page || bar.Page >= _overlays.Count) continue;
+            var tree = PlaceTree.Of(_score.Bars[barIndex]);
+            foreach (int i in GapPlaces(tree, barIndex))
+            {
+                int shape = PlaceTree.Shape(tree[i]);
+                double size = ShapeSizes[shape];
+                var mark = new ContentControl { Template = GapMarkTemplates[shape], Width = size, Height = size, IsHitTestVisible = false };
+                Canvas.SetLeft(mark, (bar.XOf(tree[i].Start) + 0.6 * Space) * Scale - size / 2);
+                Canvas.SetTop(mark, (band.Top + 5 * Space) * Scale - size / 2);   // the middle line
+                _overlays[bar.Page].Children.Add(mark);
+                _gapMarks.Add((mark, barIndex));
+            }
+        }
     }
 
     /// <summary>The shape of a place in a bar: that of the longest place of the bar's tree starting there.</summary>
@@ -799,6 +869,7 @@ public partial class MainWindow : Window
         }
         var measure = _score.Bars[_hoverBar];
         _hoverTree = PlaceTree.Of(measure);
+        _hoverGapPlaces = voice ? GapPlaces(_hoverTree, _hoverBar) : [];
         int barIndex = _hoverBar, page = _hoverPage;
         bool auto = AutoButton.IsChecked == true, rest = RestButton.IsChecked == true;
         var overlay = _overlays[page];
@@ -812,7 +883,8 @@ public partial class MainWindow : Window
                 : voice
                 ? $"Add {Article(name)} {name}{(rest ? " rest" : "")} here (bar {measure.Number}, {BeatName(node.Start)}), on the line or space under the mouse"
                 : StrumWhat(placeholder, length);
-            var dot = new Button { Template = ShapeTemplates[shape], Width = ShapeSizes[shape], Height = ShapeSizes[shape], Cursor = Cursors.Hand, ToolTip = what };
+            var template = _hoverGapPlaces.Contains(i) ? GapTemplates[shape] : ShapeTemplates[shape];
+            var dot = new Button { Template = template, Width = ShapeSizes[shape], Height = ShapeSizes[shape], Cursor = Cursors.Hand, ToolTip = what };
             System.Windows.Automation.AutomationProperties.SetName(dot, what);
             dot.MouseEnter += (_, _) =>
             {
@@ -838,7 +910,7 @@ public partial class MainWindow : Window
                     // The second click adds the note (or, in the TAB, asks for its fret); then the shapes follow the
                     // mouse again, for the next one.
                     (_pinned, _hoverPath) = (false, []);
-                    if (tabLane) OpenTabEditor(barIndex, node.Start, _hoverSteps);
+                    if (tabLane) OpenTabEditor(barIndex, node.Start, _hoverSteps, length);
                     else AddNoteAt(barIndex, node.Start, length);
                     return;
                 }
@@ -879,10 +951,22 @@ public partial class MainWindow : Window
         foreach (var (dot, i) in _hoverDots)
         {
             var node = _hoverTree[i];
-            bool shown = node.Parent < 0 ? !coverNote : _hoverPath.Contains(node.Parent);
+            bool shown;
+            int depth = node.Depth;
+            if (_hoverGapPlaces.Count > 0)
+            {
+                // A bar with gaps: their places stand on the line under the mouse, and open up only within them.
+                int root = GapRootOf(i);
+                shown = root >= 0 && (root == i || _hoverPath.Contains(node.Parent));
+                if (root >= 0) depth -= _hoverTree[root].Depth;
+            }
+            else shown = node.Parent < 0 ? !coverNote : _hoverPath.Contains(node.Parent);
             dot.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-            Canvas.SetTop(dot, baseY - node.Depth * RowGap - dot.Height / 2);
+            Canvas.SetTop(dot, baseY - depth * RowGap - dot.Height / 2);
         }
+        // The red marks on the middle line step aside while the bar's own shapes are out.
+        foreach (var (mark, b) in _gapMarks)
+            mark.Visibility = voice && b == _hoverBar && _hoverDots.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         if (voice)
         {
             var (midi, flats) = HoverPitch(measure);
@@ -898,6 +982,17 @@ public partial class MainWindow : Window
                 ? $"Bar {measure.Number}, {name}, pinned: click a shape for the place, then type the fret. Esc lets go."
                 : $"Bar {measure.Number}: {name} — click the circle to pin the shapes on this string.");
         }
+    }
+
+    /// <summary>The places of the hovered bar that fill its gaps (indexes in its tree): its first shapes, in red.</summary>
+    private List<int> _hoverGapPlaces = [];
+
+    /// <summary>The gap place a place of the hovered bar lies in (itself or one above it), or -1.</summary>
+    private int GapRootOf(int index)
+    {
+        for (int i = index; i >= 0; i = _hoverTree[i].Parent)
+            if (_hoverGapPlaces.Contains(i)) return i;
+        return -1;
     }
 
     /// <summary>Puts the note under the mouse (or a rest, with Rest on) at a place of a bar, of a length.</summary>
@@ -929,8 +1024,25 @@ public partial class MainWindow : Window
         MakeShapeTemplate("M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z"), MakeShapeTemplate(null),
     ];
 
-    private static ControlTemplate MakeShapeTemplate(string? outline)
+    private static readonly Color Red = Color.FromRgb(0xC2, 0x3B, 0x3B);
+
+    /// <summary>The same shapes in red, for the places of a gap left by a deleted rest: to click, and as marks only.</summary>
+    private static readonly ControlTemplate[] GapTemplates =
+    [
+        MakeShapeTemplate(null, Red), MakeShapeTemplate("M0.5,0 L1,1 L0,1 Z", Red), MakeShapeTemplate("M0,0 L1,0 L1,1 L0,1 Z", Red),
+        MakeShapeTemplate("M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z", Red), MakeShapeTemplate(null, Red),
+    ];
+    private static readonly ControlTemplate[] GapMarkTemplates =
+    [
+        MakeShapeTemplate(null, Red, mark: true), MakeShapeTemplate("M0.5,0 L1,1 L0,1 Z", Red, mark: true), MakeShapeTemplate("M0,0 L1,0 L1,1 L0,1 Z", Red, mark: true),
+        MakeShapeTemplate("M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z", Red, mark: true), MakeShapeTemplate(null, Red, mark: true),
+    ];
+
+    private static ControlTemplate MakeShapeTemplate(string? outline) => MakeShapeTemplate(outline, Color.FromRgb(0x2E, 0x9E, 0x4A));
+
+    private static ControlTemplate MakeShapeTemplate(string? outline, Color colour, bool mark = false)
     {
+        bool gap = mark;
         FrameworkElementFactory ring;
         if (outline is null) ring = new FrameworkElementFactory(typeof(Ellipse), "Ring");
         else
@@ -939,12 +1051,13 @@ public partial class MainWindow : Window
             ring.SetValue(System.Windows.Shapes.Path.DataProperty, Geometry.Parse(outline));
             ring.SetValue(Shape.StretchProperty, Stretch.Fill);
         }
-        ring.SetValue(Shape.FillProperty, new SolidColorBrush(Color.FromArgb(55, 0x2E, 0x9E, 0x4A)));
-        ring.SetValue(Shape.StrokeProperty, new SolidColorBrush(Color.FromArgb(150, 0x2E, 0x9E, 0x4A)));
+        ring.SetValue(Shape.FillProperty, new SolidColorBrush(Color.FromArgb(55, colour.R, colour.G, colour.B)));
+        ring.SetValue(Shape.StrokeProperty, new SolidColorBrush(Color.FromArgb(150, colour.R, colour.G, colour.B)));
         ring.SetValue(Shape.StrokeThicknessProperty, 1.0);
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = ring };
+        var template = new ControlTemplate(gap ? typeof(ContentControl) : typeof(Button)) { VisualTree = ring };
+        if (gap) return template;
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Shape.FillProperty, new SolidColorBrush(Color.FromArgb(150, 0x2E, 0x9E, 0x4A)), "Ring"));
+        hover.Setters.Add(new Setter(Shape.FillProperty, new SolidColorBrush(Color.FromArgb(150, colour.R, colour.G, colour.B)), "Ring"));
         template.Triggers.Add(hover);
         return template;
     }
@@ -1028,7 +1141,7 @@ public partial class MainWindow : Window
     /// A small box for the fret of a string at a place, where the number is written: Enter keeps it (an empty box
     /// takes the number away), Esc leaves it as it was.
     /// </summary>
-    private void OpenTabEditor(int bar, int position, int @string)
+    private void OpenTabEditor(int bar, int position, int @string, int length = 0)
     {
         if (_session is null || _score is null || _engraved is null) return;
         var map = _engraved.Bars.FirstOrDefault(b => b.Bar == bar);
@@ -1054,7 +1167,7 @@ public partial class MainWindow : Window
             if (keep)
             {
                 if (text.Length == 0) { if (current is not null) _session.RemoveTab(bar, position, @string); }
-                else if (int.TryParse(text, out int fret) && fret >= 0 && fret <= _session.Instrument().HighestFret) _session.SetTab(bar, position, @string, fret);
+                else if (int.TryParse(text, out int fret) && fret >= 0 && fret <= _session.Instrument().HighestFret) _session.SetTab(bar, position, @string, fret, length);
                 else { Refresh(); Show($"A fret is a number from 0 (the open string) to {_session.Instrument().HighestFret}."); return; }
             }
             _selected = null;
@@ -1271,6 +1384,8 @@ public partial class MainWindow : Window
         var at = e.GetPosition(overlay);
         double x = at.X / Scale, y = at.Y / Scale;
         _selected = _engraved.Items.Where(i => i.Page == page && i.Bounds.Contains(x, y)).OrderBy(i => i.Bounds.Width * i.Bounds.Height).FirstOrDefault();
+        // With the shapes pinned in a bar of the voice staff, a click beside them on a rest is no choosing of the rest.
+        if (_pinned && _selected is { Lane: LaneKind.Voice } r && r.Bar == _hoverBar && _session?.NoteAt(r.Bar, r.Position) is null) { _selected = null; return; }
         if (_selected is { Lane: LaneKind.Rhythm } s && _score!.Rhythm?.At(s.Bar, s.Position) is { } hit)
         {
             ShowOnToolbar(hit);
@@ -1286,11 +1401,11 @@ public partial class MainWindow : Window
                 : chord ? "a strum starts there already (click it to change it); the shape in the chord row adds a chord."
                 : "a strum starts there already: click it to change it." + noChord)
                 + (Placeholders.ForLyrics(_score, (v.Bar, v.Position)).Count > 0 ? " The shape under it adds words." : "")
-                + (_session?.NoteAt(v.Bar, v.Position) is not null ? " ↑ ↓ move the note, ♯ ♭ ♮ change it, Delete takes it away; right-click for its length." : ""));
+                + (_session?.NoteAt(v.Bar, v.Position) is not null ? " ↑ ↓ move the note, ♯ ♭ ♮ change it, Delete takes it away; right-click for its length." : " A rest: Delete leaves its time empty, to fill with notes."));
         }
         else if (_selected is { Lane: LaneKind.Chords }) Show("A chord: pick another from the list to change it; Delete takes it away.");
         else if (_selected is { Lane: LaneKind.Lyrics }) Show("Words: type to change them; Delete takes them away.");
-        else if (_selected is { Lane: LaneKind.Tab }) Show("A fret number: type another to change it; Delete takes it away.");
+        else if (_selected is { Lane: LaneKind.Tab }) Show("A fret number: type another to change it; a length in the toolbar changes how long it lasts; Delete takes it away.");
         DrawOverlays();
     }
 

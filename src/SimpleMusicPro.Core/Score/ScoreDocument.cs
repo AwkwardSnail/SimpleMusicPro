@@ -111,6 +111,20 @@ public sealed class ScoreDocument
     /// <summary>The guitar TAB at the foot of the stack, or null for none.</summary>
     public TabLane? Tab { get; set; }
 
+    /// <summary>
+    /// The voice staff's gaps: time with no note where a rest was deleted (bar, place, length). While editing they
+    /// show as places to fill; on paper they are written as rests, as a bar must add up.
+    /// </summary>
+    public IReadOnlyList<(int Bar, int Position, int Length)> Gaps { get; set; } = [];
+
+    /// <summary>Whether a stretch of a bar lies wholly in its gaps.</summary>
+    public bool InGap(int bar, int position, int length)
+    {
+        for (int at = position; at < position + length; at++)
+            if (!Gaps.Any(g => g.Bar == bar && at >= g.Position && at < g.Position + g.Length)) return false;
+        return true;
+    }
+
     /// <summary>Chords stand no closer together than a quarter note, for now (in sixteenths).</summary>
     public const int ChordStep = 4;
 
