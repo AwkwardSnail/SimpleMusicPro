@@ -78,6 +78,20 @@
                         <CheckBox x:Name="LyricsCheck" Content="Words under it" Margin="24,0,0,4" Click="Stack_Changed" />
                         <Button x:Name="TakeWordsButton" Content="Take the words from the MIDI file" Margin="24,4,0,16" HorizontalAlignment="Left"
                                 Click="TakeWords_Click" ToolTip="Put the song's words from the MIDI file on the notes again, in the place of the words there" />
+                        <CheckBox x:Name="TabCheck" Content="TAB" Margin="0,0,0,4" Click="Stack_Changed" />
+                        <StackPanel x:Name="TabOptions" Margin="24,0,0,16" Visibility="Collapsed">
+                            <TextBlock Text="Instrument" Foreground="{StaticResource GreenDimBrush}" />
+                            <ComboBox x:Name="InstrumentBox" Margin="0,2,0,8" SelectionChanged="Instrument_Changed" />
+                            <TextBlock Text="Tuning" Foreground="{StaticResource GreenDimBrush}" />
+                            <ComboBox x:Name="TuningBox" Margin="0,2,0,4" SelectionChanged="Tuning_Changed">
+                                <ComboBoxItem Content="Standard" />
+                                <ComboBoxItem Content="Custom" />
+                            </ComboBox>
+                            <TextBlock x:Name="StandardTuningText" Foreground="{StaticResource GreenDimBrush}" Margin="0,0,0,8" />
+                            <StackPanel x:Name="CustomTuning" Margin="0,4,0,8" />
+                            <Button Content="Write the TAB from the notes" HorizontalAlignment="Left" Click="TakeTab_Click"
+                                    ToolTip="Put a fret number under every note of the voice staff, in the place of the numbers there" />
+                        </StackPanel>
 
                         <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GreenDimBrush}" Margin="0,8,0,0">
                             Places to add things show as shapes. Point at a bar of the voice or rhythm staff: one large
@@ -102,6 +116,13 @@
                             a place pointed at in the rhythm staff) and pick a chord from the list, or type its name to
                             find it. Chords stand at least a quarter note apart. Click a chord to change it; Delete
                             takes it away.
+                        </TextBlock>
+                        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GreenDimBrush}" Margin="0,10,0,0">
+                            With the TAB in the stack, each note put in the voice staff gets its fret number on the
+                            instrument as tuned: the lowest fret that plays it. To put a number by hand, point at a bar of
+                            the TAB: the large circle stands on the string under the mouse. Click it once to pin the shapes
+                            there, then click the shape for the place you want and type the fret (0 for the open string);
+                            Enter keeps it. Click a number to change it; Delete takes it away.
                         </TextBlock>
                         <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GreenDimBrush}" Margin="0,10,0,0">
                             To add words, click a note, then the shape under it, and type the syllable. Space goes on to

@@ -108,6 +108,9 @@ public sealed class ScoreDocument
     /// <summary>The words under the voice staff, or null for none.</summary>
     public LyricLane? Lyrics { get; set; }
 
+    /// <summary>The guitar TAB at the foot of the stack, or null for none.</summary>
+    public TabLane? Tab { get; set; }
+
     /// <summary>Chords stand no closer together than a quarter note, for now (in sixteenths).</summary>
     public const int ChordStep = 4;
 

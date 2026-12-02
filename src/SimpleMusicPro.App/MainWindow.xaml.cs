@@ -164,6 +164,8 @@ public partial class MainWindow : Window
             RhythmLabelBox.Text = _session.Project.RhythmLabel;
             VoiceCheck.IsChecked = _session.Project.ShowVoice;
             LyricsCheck.IsChecked = _session.Project.ShowLyrics;
+            TabCheck.IsChecked = _session.Project.ShowTab;
+            FillTabOptions();
             LyricsCheck.IsEnabled = _session.Project.ShowVoice;
             TakeWordsButton.Visibility = _session.MidiHasWords ? Visibility.Visible : Visibility.Collapsed;
             TrackBox.Items.Clear();
@@ -190,7 +192,7 @@ public partial class MainWindow : Window
     private void Stack_Changed(object sender, RoutedEventArgs e)
     {
         if (_updating || _session is null) return;
-        bool rhythm = RhythmCheck.IsChecked == true, voice = VoiceCheck.IsChecked == true, chords = ChordsCheck.IsChecked == true, lyrics = LyricsCheck.IsChecked == true;
+        bool rhythm = RhythmCheck.IsChecked == true, voice = VoiceCheck.IsChecked == true, chords = ChordsCheck.IsChecked == true, lyrics = LyricsCheck.IsChecked == true, tab = TabCheck.IsChecked == true;
         if (!rhythm && !voice)
         {
             // A score needs at least one staff.
@@ -198,10 +200,94 @@ public partial class MainWindow : Window
             Show("A score needs at least one staff.");
             return;
         }
-        _session.Change(p => { p.ShowRhythm = rhythm; p.ShowVoice = voice; p.ShowChords = chords; p.ShowLyrics = lyrics; });
+        _session.Change(p => { p.ShowRhythm = rhythm; p.ShowVoice = voice; p.ShowChords = chords; p.ShowLyrics = lyrics; p.ShowTab = tab; });
         LyricsCheck.IsEnabled = voice;   // the words go under the voice staff
+        TabOptions.Visibility = tab ? Visibility.Visible : Visibility.Collapsed;
         _selected = null;
         Refresh();
+    }
+
+    // The TAB's instrument and tuning.
+
+    private void FillTabOptions()
+    {
+        if (_session is null) return;
+        var instrument = _session.Instrument();
+        TabOptions.Visibility = _session.Project.ShowTab ? Visibility.Visible : Visibility.Collapsed;
+        if (InstrumentBox.Items.Count == 0)
+            foreach (var i in Instrument.All) InstrumentBox.Items.Add(i.Name);
+        InstrumentBox.SelectedItem = instrument.Name;
+        bool custom = _session.Project.TabTuning is not null && instrument.Tuning(_session.Project.TabTuning) == _session.Project.TabTuning;
+        TuningBox.SelectedIndex = custom ? 1 : 0;
+        StandardTuningText.Text = string.Join(" ", instrument.Standard.Reverse().Select(Instrument.LetterName)) + ", lowest string first";
+        StandardTuningText.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
+        CustomTuning.Children.Clear();
+        CustomTuning.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        if (!custom) return;
+        var tuning = _session.Tuning();
+        for (int s = 1; s <= instrument.Strings; s++)
+        {
+            // From an octave below the standard pitch to a fifth above it.
+            int standard = instrument.Standard[s - 1];
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var label = new TextBlock { Text = $"String {s}", Width = 70, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("GreenDimBrush") };
+            var box = new ComboBox { Tag = s };
+            for (int pitch = standard - 12; pitch <= standard + 7; pitch++) box.Items.Add(new ComboBoxItem { Content = Instrument.PitchName(pitch), Tag = pitch });
+            box.SelectedIndex = Math.Clamp(tuning[s - 1] - (standard - 12), 0, box.Items.Count - 1);
+            System.Windows.Automation.AutomationProperties.SetName(box, $"String {s} tuned to");
+            box.SelectionChanged += StringTuning_Changed;
+            row.Children.Add(label);
+            row.Children.Add(box);
+            CustomTuning.Children.Add(row);
+        }
+    }
+
+    private void Instrument_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || _session is null || InstrumentBox.SelectedItem is not string name || name == _session.Instrument().Name) return;
+        ChooseTuning(name, null);
+    }
+
+    private void Tuning_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || _session is null || TuningBox.SelectedIndex < 0) return;
+        bool custom = TuningBox.SelectedIndex == 1;
+        if (custom == (_session.Project.TabTuning is not null)) return;
+        // A custom tuning starts from the standard one.
+        ChooseTuning(_session.Instrument().Name, custom ? [.. _session.Instrument().Standard] : null);
+    }
+
+    private void StringTuning_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || _session is null) return;
+        var tuning = CustomTuning.Children.OfType<DockPanel>().Select(r => r.Children.OfType<ComboBox>().First())
+            .Select(b => b.SelectedItem is ComboBoxItem { Tag: int pitch } ? pitch : 0).ToList();
+        ChooseTuning(_session.Instrument().Name, tuning);
+    }
+
+    /// <summary>Sets the instrument and tuning; the TAB's numbers are written again from the notes to fit them.</summary>
+    private void ChooseTuning(string instrument, IReadOnlyList<int>? tuning)
+    {
+        if (_session is null) return;
+        bool had = _session.Project.Tab.Count > 0;
+        _session.SetInstrument(instrument, tuning, rewrite: true);
+        _selected = null;
+        _updating = true;
+        try { FillTabOptions(); }
+        finally { _updating = false; }
+        Refresh();
+        if (had) Show("The TAB is written again from the notes for this tuning. Undo brings back the numbers as they were.");
+    }
+
+    private void TakeTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session is null) return;
+        if (_session.Project.Tab.Count > 0 && MessageBox.Show(this, "Write the TAB again from the notes, in the place of the numbers there now? Undo brings these back.",
+                "SimpleMusic Pro", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        _session.TakeTabFromNotes();
+        _selected = null;
+        Refresh();
+        Show(_session.Project.Tab.Count == 0 ? "None of the notes can be played on this instrument as tuned." : "The TAB is written from the notes.");
     }
 
     private void TakeWords_Click(object sender, RoutedEventArgs e)
@@ -411,6 +497,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Delete && _selected is { Lane: LaneKind.Chords } chord) { DeleteChord(chord); e.Handled = true; }
         else if (e.Key == Key.Delete && _selected is { Lane: LaneKind.Lyrics } word) { DeleteLyric(word); e.Handled = true; }
         else if (e.Key == Key.Delete && _selected is { Lane: LaneKind.Voice } gone) { DeleteNote(gone); e.Handled = true; }
+        else if (e.Key == Key.Delete && _selected is { Lane: LaneKind.Tab } fret) { DeleteTab(fret); e.Handled = true; }
         else if (e.Key is Key.Up or Key.Down && _selected is { Lane: LaneKind.Voice } moved) { StepNote(moved, e.Key == Key.Up ? 1 : -1); e.Handled = true; }
     }
 
@@ -597,7 +684,8 @@ public partial class MainWindow : Window
         // in the voice staff, they stay where they are anywhere over the bar.
         if (page == _hoverPage && InOpenBar(at)) return;
         var band = _engraved.Bands.FirstOrDefault(b => b.Page == page && b.Lane == LaneKind.Rhythm && _score.Rhythm is not null && y >= b.Top && y <= b.Bottom)
-                   ?? _engraved.Bands.FirstOrDefault(b => b.Page == page && b.Lane == LaneKind.Voice && y >= b.Top && y <= b.Bottom);
+                   ?? _engraved.Bands.FirstOrDefault(b => b.Page == page && b.Lane == LaneKind.Voice && y >= b.Top && y <= b.Bottom)
+                   ?? _engraved.Bands.FirstOrDefault(b => b.Page == page && b.Lane == LaneKind.Tab && y >= b.Top && y <= b.Bottom);
         var bar = band is null ? null : _engraved.Bars.FirstOrDefault(m => m.Page == page && m.Bar >= band.FirstBar && m.Bar <= band.LastBar && x >= m.X && x < m.X + m.Width);
         int index = bar?.Bar ?? -1;
         var lane = band?.Lane ?? LaneKind.Rhythm;
@@ -608,10 +696,16 @@ public partial class MainWindow : Window
             _hoverStaffTop = band.Top + 3 * Space;
             steps = Math.Clamp((int)Math.Round((_hoverStaffTop + 4 * Space - y) / (Space / 2)), -8, 16);
         }
+        else if (band is { Lane: LaneKind.Tab })
+        {
+            // The string under the mouse, 1 at the top down to the lowest (the TAB's band starts a string's gap above it).
+            _hoverStaffTop = band.Top + TabGapPoints;
+            steps = Math.Clamp((int)Math.Round((y - _hoverStaffTop) / TabGapPoints) + 1, 1, _score?.Tab?.Strings ?? 6);
+        }
         if (page == _hoverPage && index == _hoverBar && lane == _hoverLane)
         {
             // In the voice staff the shapes follow the mouse up and down, from line to space.
-            if (lane == LaneKind.Voice && steps != _hoverSteps) { _hoverSteps = steps; UpdateDots(); }
+            if (lane is LaneKind.Voice or LaneKind.Tab && steps != _hoverSteps) { _hoverSteps = steps; UpdateDots(); }
             return;
         }
         (_hoverPage, _hoverBar, _hoverLane, _hoverSteps, _hoverPath, _pinned) = (page, index, lane, steps, [], false);
@@ -624,7 +718,7 @@ public partial class MainWindow : Window
     /// </summary>
     private bool InOpenBar(Point at)
     {
-        if (_hoverBar < 0 || _engraved is null || _hoverPath.Count == 0 || _hoverLane == LaneKind.Voice && !_pinned) return false;
+        if (_hoverBar < 0 || _engraved is null || _hoverPath.Count == 0 || _hoverLane is LaneKind.Voice or LaneKind.Tab && !_pinned) return false;
         var bar = _engraved.Bars.FirstOrDefault(b => b.Bar == _hoverBar && b.Page == _hoverPage);
         var band = _engraved.Bands.FirstOrDefault(b => b.Page == _hoverPage && b.Lane == _hoverLane && b.FirstBar <= _hoverBar && _hoverBar <= b.LastBar);
         if (bar is null || band is null || at.X < bar.X * Scale || at.X > (bar.X + bar.Width) * Scale) return false;
@@ -652,6 +746,10 @@ public partial class MainWindow : Window
 
     /// <summary>The y on the screen of a line or space of the voice staff under the mouse.</summary>
     private double PitchY(int steps) => (_hoverStaffTop + 4 * Space - steps * Space / 2) * Scale;
+
+    /// <summary>The gap between the TAB's strings, in points, and the y on the screen of a string under the mouse.</summary>
+    private const double TabGapPoints = 1.45 * Space;
+    private double StringY(int @string) => (_hoverStaffTop + (@string - 1) * TabGapPoints) * Scale;
 
     /// <summary>The note the voice staff's shapes add: the line or space under the mouse, with the key's sharp or flat or the one chosen.</summary>
     private (int Midi, bool Flats) HoverPitch(Measure measure)
@@ -691,8 +789,8 @@ public partial class MainWindow : Window
         if (_hoverBar < 0 || _engraved is null || _score is null || _session is null || _hoverBar >= _score.Bars.Count || _hoverPage >= _overlays.Count) return;
         var bar = _engraved.Bars.FirstOrDefault(b => b.Bar == _hoverBar && b.Page == _hoverPage);
         if (bar is null) return;
-        bool voice = _hoverLane == LaneKind.Voice;
-        if (!voice)
+        bool voice = _hoverLane == LaneKind.Voice, tabLane = _hoverLane == LaneKind.Tab, pitched = voice || tabLane;
+        if (!pitched)
         {
             var band = _engraved.Bands.FirstOrDefault(b => b.Page == _hoverPage && b.Lane == LaneKind.Rhythm && b.FirstBar <= _hoverBar && _hoverBar <= b.LastBar);
             if (band is null || _score.Rhythm is null) return;
@@ -709,8 +807,9 @@ public partial class MainWindow : Window
             var node = _hoverTree[i];
             int shape = PlaceTree.Shape(node), length = auto ? NodeLength(node) : StrumLength, index = i;
             string name = LengthName(length);
-            var placeholder = new Placeholder(voice ? LaneKind.Voice : LaneKind.Rhythm, barIndex, node.Start);
-            string what = voice
+            var placeholder = new Placeholder(_hoverLane, barIndex, node.Start);
+            string what = tabLane ? $"A fret number here (bar {measure.Number}, {BeatName(node.Start)}), on the string under the mouse"
+                : voice
                 ? $"Add {Article(name)} {name}{(rest ? " rest" : "")} here (bar {measure.Number}, {BeatName(node.Start)}), on the line or space under the mouse"
                 : StrumWhat(placeholder, length);
             var dot = new Button { Template = ShapeTemplates[shape], Width = ShapeSizes[shape], Height = ShapeSizes[shape], Cursor = Cursors.Hand, ToolTip = what };
@@ -719,14 +818,14 @@ public partial class MainWindow : Window
             {
                 // A shape opens up the places it is cut into (and closes the others'); in the voice staff only once
                 // pinned, so that nothing moves while the mouse goes to them.
-                if (voice && !_pinned) return;
+                if (pitched && !_pinned) return;
                 _hoverPath = PlaceTree.PathTo(_hoverTree, index);
                 UpdateDots();
-                if (!voice) SetHoverChord((page, barIndex, node.Start));
+                if (!pitched) SetHoverChord((page, barIndex, node.Start));
             };
             dot.Click += (_, _) =>
             {
-                if (voice && !_pinned)
+                if (pitched && !_pinned)
                 {
                     // The first click pins the shapes at this pitch and opens the places this one is cut into.
                     _pinned = true;
@@ -734,11 +833,13 @@ public partial class MainWindow : Window
                     UpdateDots();
                     return;
                 }
-                if (voice)
+                if (pitched)
                 {
-                    // The second click adds the note; then the shapes follow the mouse again, for the next one.
+                    // The second click adds the note (or, in the TAB, asks for its fret); then the shapes follow the
+                    // mouse again, for the next one.
                     (_pinned, _hoverPath) = (false, []);
-                    AddNoteAt(barIndex, node.Start, length);
+                    if (tabLane) OpenTabEditor(barIndex, node.Start, _hoverSteps);
+                    else AddNoteAt(barIndex, node.Start, length);
                     return;
                 }
                 if (auto)
@@ -750,7 +851,7 @@ public partial class MainWindow : Window
                 if (auto) AddStrum(placeholder, length);
                 else AddStrum(placeholder);
             };
-            Canvas.SetLeft(dot, (bar.XOf(node.Start) + (voice ? 0.6 : 0.55) * Space) * Scale - dot.Width / 2);
+            Canvas.SetLeft(dot, (bar.XOf(node.Start) + (pitched ? 0.6 : 0.55) * Space) * Scale - dot.Width / 2);
             overlay.Children.Add(dot);
             _hoverDots.Add((dot, i));
         }
@@ -765,19 +866,20 @@ public partial class MainWindow : Window
     private void UpdateDots()
     {
         if (_hoverDots.Count == 0 || _score is null || _hoverBar < 0 || _hoverBar >= _score.Bars.Count) return;
-        bool voice = _hoverLane == LaneKind.Voice;
+        bool voice = _hoverLane == LaneKind.Voice, tabLane = _hoverLane == LaneKind.Tab;
         var measure = _score.Bars[_hoverBar];
-        double baseY = voice ? PitchY(_hoverSteps) : _hoverBaseY;
+        double baseY = voice ? PitchY(_hoverSteps) : tabLane ? StringY(_hoverSteps) : _hoverBaseY;
         bool coverNote = false;
         if (voice && !_pinned && _session is not null)
         {
             int midi = HoverPitch(measure).Midi;
             coverNote = _session.Melody().Any(n => n.Start == measure.Start && n.Pitches.Contains(midi));
         }
+        if (tabLane && !_pinned) coverNote = _score.Tab?.At(_hoverBar, 0, _hoverSteps) is not null;   // a number there
         foreach (var (dot, i) in _hoverDots)
         {
             var node = _hoverTree[i];
-            bool shown = node.Parent < 0 ? !(voice && coverNote) : _hoverPath.Contains(node.Parent);
+            bool shown = node.Parent < 0 ? !coverNote : _hoverPath.Contains(node.Parent);
             dot.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
             Canvas.SetTop(dot, baseY - node.Depth * RowGap - dot.Height / 2);
         }
@@ -788,6 +890,13 @@ public partial class MainWindow : Window
             Show(_pinned
                 ? $"Bar {measure.Number}, {pitch}, pinned: click a shape to put the note there; point at a shape for shorter places. Esc lets go."
                 : $"Bar {measure.Number}: {pitch} — click the circle to pin the shapes at this note.");
+        }
+        if (tabLane)
+        {
+            string name = StringName(_hoverSteps);
+            Show(_pinned
+                ? $"Bar {measure.Number}, {name}, pinned: click a shape for the place, then type the fret. Esc lets go."
+                : $"Bar {measure.Number}: {name} — click the circle to pin the shapes on this string.");
         }
     }
 
@@ -903,6 +1012,84 @@ public partial class MainWindow : Window
         _lyricBox = box;
         Show("Type the syllable. Space: next note. Hyphen (-): next syllable of the word. Enter: done. Esc: leave it.");
         box.Dispatcher.BeginInvoke(() => { Keyboard.Focus(box); box.SelectAll(); box.BringIntoView(); }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    // ------------------------------------------------------------------ the TAB
+
+    /// <summary>A string by its number and the note it is tuned to, such as "string 3 (G)".</summary>
+    private string StringName(int @string)
+    {
+        var tuning = _session?.Tuning();
+        return tuning is not null && @string >= 1 && @string <= tuning.Count ? $"string {@string} ({Instrument.LetterName(tuning[@string - 1])})" : $"string {@string}";
+    }
+    private TextBox? _tabBox;
+
+    /// <summary>
+    /// A small box for the fret of a string at a place, where the number is written: Enter keeps it (an empty box
+    /// takes the number away), Esc leaves it as it was.
+    /// </summary>
+    private void OpenTabEditor(int bar, int position, int @string)
+    {
+        if (_session is null || _score is null || _engraved is null) return;
+        var map = _engraved.Bars.FirstOrDefault(b => b.Bar == bar);
+        var band = _engraved.Bands.FirstOrDefault(b => b.Lane == LaneKind.Tab && b.FirstBar <= bar && bar <= b.LastBar);
+        if (map is null || band is null || map.Page >= _overlays.Count) return;
+        CloseTabEditor();
+        var current = _score.Tab?.At(bar, position, @string);
+        double x = (map.XOf(position) + 0.6 * Space) * Scale, y = (band.Top + TabGapPoints + (@string - 1) * TabGapPoints) * Scale;
+        var box = new TextBox
+        {
+            Text = current?.Fret.ToString() ?? "", Width = 44, MaxLength = 2, FontSize = Math.Max(12, 1.55 * Space * Scale),
+            TextAlignment = TextAlignment.Center, Padding = new Thickness(1, 0, 1, 0),
+            Background = Brushes.White, Foreground = Brushes.Black, BorderBrush = Green, BorderThickness = new Thickness(1.5),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(box, $"Fret on {StringName(@string)}, bar {_score.Bars[bar].Number}, {BeatName(position)}");
+        bool done = false;
+        void Finish(bool keep)
+        {
+            if (done) return;
+            done = true;
+            string text = box.Text.Trim();
+            CloseTabEditor();
+            if (keep)
+            {
+                if (text.Length == 0) { if (current is not null) _session.RemoveTab(bar, position, @string); }
+                else if (int.TryParse(text, out int fret) && fret >= 0 && fret <= _session.Instrument().HighestFret) _session.SetTab(bar, position, @string, fret);
+                else { Refresh(); Show($"A fret is a number from 0 (the open string) to {_session.Instrument().HighestFret}."); return; }
+            }
+            _selected = null;
+            Refresh();
+            Show(keep ? "Kept. Click a number to change it; Delete takes it away." : "Left as it was.");
+        }
+        box.PreviewTextInput += (_, e) => e.Handled = !e.Text.All(char.IsDigit);   // numbers only
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) { Finish(true); e.Handled = true; }
+            else if (e.Key == Key.Escape) { Finish(false); e.Handled = true; }
+        };
+        box.LostKeyboardFocus += (_, _) => { if (!done && _tabBox == box) Finish(true); };
+        Canvas.SetLeft(box, x - box.Width / 2);
+        Canvas.SetTop(box, y - box.FontSize * 0.75);
+        _overlays[map.Page].Children.Add(box);
+        _tabBox = box;
+        Show($"Type the fret on {StringName(@string)} (0 for the open string), then Enter. Esc leaves it.");
+        box.Dispatcher.BeginInvoke(() => { Keyboard.Focus(box); box.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private void CloseTabEditor()
+    {
+        var box = _tabBox;
+        _tabBox = null;
+        if (box?.Parent is Canvas c) c.Children.Remove(box);
+    }
+
+    private void DeleteTab(ItemMap number)
+    {
+        if (_session is null) return;
+        _session.RemoveTab(number.Bar, number.Position, number.String);
+        _selected = null;
+        Refresh();
+        Show("Fret number deleted. Undo brings it back.");
     }
 
     private void CloseLyricEditor()
@@ -1073,6 +1260,7 @@ public partial class MainWindow : Window
         SelectAt(sender, e);
         if (_selected is { Lane: LaneKind.Chords } chord) ChangeChord(chord);
         else if (_selected is { Lane: LaneKind.Lyrics } word) { OpenLyricEditor(word.Bar, word.Position); e.Handled = true; }
+        else if (_selected is { Lane: LaneKind.Tab } number) { OpenTabEditor(number.Bar, number.Position, number.String); e.Handled = true; }
     }
 
     /// <summary>Selects what is under the mouse (the smallest thing there), and says what can be done with it.</summary>
@@ -1102,6 +1290,7 @@ public partial class MainWindow : Window
         }
         else if (_selected is { Lane: LaneKind.Chords }) Show("A chord: pick another from the list to change it; Delete takes it away.");
         else if (_selected is { Lane: LaneKind.Lyrics }) Show("Words: type to change them; Delete takes them away.");
+        else if (_selected is { Lane: LaneKind.Tab }) Show("A fret number: type another to change it; Delete takes it away.");
         DrawOverlays();
     }
 

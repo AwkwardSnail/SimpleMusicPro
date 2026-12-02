@@ -1,4 +1,4 @@
-using PdfEditor.Core;
+﻿using PdfEditor.Core;
 using SimpleMusicPro.Glyphs;
 using SimpleMusicPro.Score;
 
@@ -25,7 +25,7 @@ public sealed record ScoreOptions
 }
 
 /// <summary>Which staff of the stack something belongs to.</summary>
-public enum LaneKind { Rhythm, Voice, Chords, Lyrics }
+public enum LaneKind { Rhythm, Voice, Chords, Lyrics, Tab }
 
 /// <summary>Where a bar was drawn: its page, its place, and where in it each moment that has something at it lies.</summary>
 /// <param name="Bar">The bar's index in the score's list of bars.</param>
@@ -50,7 +50,7 @@ public sealed record BarMap(int Page, int Bar, int Length, double X, double Widt
 public sealed record LaneBand(int Page, int FirstBar, int LastBar, LaneKind Lane, double Top, double Bottom);
 
 /// <summary>A note, rest or strum as drawn, for finding it again under a click.</summary>
-public sealed record ItemMap(int Page, LaneKind Lane, int Bar, int Position, int Length, PdfRect Bounds);
+public sealed record ItemMap(int Page, LaneKind Lane, int Bar, int Position, int Length, PdfRect Bounds, int String = 0);
 
 /// <summary>A score drawn as a PDF, with a map of where everything landed.</summary>
 public sealed class EngravedScore : IDisposable
@@ -82,8 +82,11 @@ public static class ScoreEngraver
     // The words under the voice staff, in staff spaces: the letters' size, the room the line adds, where its baseline
     // stands below the staff's top line, and the room after a word and after a syllable followed by a hyphen.
     private const double LyricSize = 1.9, LyricRowHeight = 2.2, LyricBaseline = 7.8, WordGap = 0.9, HyphenGap = 1.9;
+    // The guitar TAB, in staff spaces: the gap between its strings, the fret numbers' size, and the room above and below it.
+    private const double TabGap = 1.45, TabNumberSize = 1.55, TabAbove = 0.4, TabBelow = 1.6;
 
     private static readonly PathStyle Ink = new() { Fill = PdfColor.Black };
+    private static readonly PdfColor White = new(255, 255, 255);
 
     /// <summary>A score of one voice staff, made into a PDF (kept for callers that have bars alone).</summary>
     public static PdfDocument Engrave(IReadOnlyList<Measure> measures, ScoreOptions options)
@@ -99,14 +102,15 @@ public static class ScoreEngraver
         double ss = options.StaffSpace;
         double left = options.Margin, right = options.PageWidth - options.Margin;
         bool rhythm = score.Rhythm is not null, voice = score.ShowVoice || !rhythm;
-        bool lyrics = voice && score.Lyrics is not null;
+        bool lyrics = voice && score.Lyrics is not null, tab = score.Tab is not null;
 
         var lines = Plan(score, voice, ss, right - left, options.JoinEmptyBars);
         // Vertical layout of a line: the chord diagrams (if any) above the rhythm staff (if any) above the voice staff,
-        // with the words (if any) under it.
+        // with the words (if any) under it, and the guitar TAB (if any) at the foot.
         double chordHeight = score.Chords is not null ? ChordRowHeight * ss : 0;
         double rhythmHeight = rhythm ? 6.5 * ss : 0, voiceHeight = voice ? 11.5 * ss : 0, lyricHeight = lyrics ? LyricRowHeight * ss : 0;
-        double lineHeight = 3.5 * ss + chordHeight + rhythmHeight + voiceHeight + lyricHeight + 1.5 * ss;
+        double tabHeight = tab ? (TabAbove + (score.Tab!.Strings - 1) * TabGap + TabBelow) * ss : 0;
+        double lineHeight = 3.5 * ss + chordHeight + rhythmHeight + voiceHeight + lyricHeight + tabHeight + 1.5 * ss;
         double headingHeight = HasHeading(score) ? 64 : 0;
         var pages = new List<List<LinePlan>> { new() };
         double y = options.Margin + headingHeight;
@@ -117,6 +121,7 @@ public static class ScoreEngraver
             line.ChordTop = y + 3.5 * ss;
             line.RhythmBase = y + 3.5 * ss + chordHeight + 4.2 * ss;           // the middle of the slashes
             line.StaffTop = y + 3.5 * ss + chordHeight + rhythmHeight + (rhythm ? 2.0 * ss : 0);
+            line.TabTop = y + 3.5 * ss + chordHeight + rhythmHeight + voiceHeight + lyricHeight + TabAbove * ss;   // its top string
             pages[^1].Add(line);
             y += lineHeight;
         }
@@ -180,6 +185,7 @@ public static class ScoreEngraver
         public List<List<PlacedHit>> HitBeams { get; } = [];
         public List<ChordMark> Chords { get; } = [];
         public List<LyricMark> Lyrics { get; } = [];
+        public List<TabNote> Tab { get; } = [];
         /// <summary>More than 1 for several empty bars in a row, written as one.</summary>
         public int MultiRest = 1;
         public int LastIndex => Index + MultiRest - 1;
@@ -191,7 +197,7 @@ public static class ScoreEngraver
         public bool ShowTimeSignature;
         public double PrefixWidth;
         public double Scale = 1;
-        public double Top, ChordTop, RhythmBase, StaffTop;
+        public double Top, ChordTop, RhythmBase, StaffTop, TabTop;
     }
 
     /// <summary>How much room a stretch of time takes after a moment, beyond what is drawn there, in staff spaces.</summary>
@@ -215,14 +221,14 @@ public static class ScoreEngraver
         var placed = new List<PlacedBar>();
         var lyrics = voice ? score.Lyrics : null;
         bool Empty(int k) => all[k].IsWholeRest && (score.Rhythm is null || !score.Rhythm.InBar(k).Any()) && (score.Chords is null || !score.Chords.InBar(k).Any())
-                             && (lyrics is null || !lyrics.InBar(k).Any());
+                             && (lyrics is null || !lyrics.InBar(k).Any()) && (score.Tab is null || !score.Tab.InBar(k).Any());
         for (int k = 0; k < all.Count; k++)
         {
             var m = all[k];
             int run = 1;
             if (join && Empty(k) && !m.Pickup)
                 while (k + run < all.Count && Empty(k + run) && all[k + run].Numerator == m.Numerator && all[k + run].Denominator == m.Denominator && all[k + run].KeySharps == m.KeySharps) run++;
-            if (run < 2) { placed.Add(PlaceBar(m, k, voice, score.Rhythm, score.Chords, lyrics)); continue; }
+            if (run < 2) { placed.Add(PlaceBar(m, k, voice, score.Rhythm, score.Chords, lyrics, score.Tab)); continue; }
             placed.Add(new PlacedBar { Measure = m, Index = k, MultiRest = run, FixedWidth = 10, StretchWidth = 0 });
             k += run - 1;
         }
@@ -235,7 +241,7 @@ public static class ScoreEngraver
             var m0 = placed[i].Measure;
             bool timeChanged = i == 0 || m0.Numerator != placed[i - 1].Measure.Numerator || m0.Denominator != placed[i - 1].Measure.Denominator;
             line.ShowTimeSignature = timeChanged;
-            line.PrefixWidth = PrefixWidth(voice ? m0.KeySharps : 0, timeChanged ? m0 : null, voice);
+            line.PrefixWidth = PrefixWidth(voice ? m0.KeySharps : 0, timeChanged ? m0 : null, voice || score.Tab is not null);
             double available = width - line.PrefixWidth * ss, used = 0;
             while (i < placed.Count)
             {
@@ -266,7 +272,7 @@ public static class ScoreEngraver
     private static int NominalLength(Measure m) => m.Numerator * 16 / m.Denominator;
 
     /// <summary>Places a bar: what each staff has in it, and one column for each moment something starts in any staff.</summary>
-    private static PlacedBar PlaceBar(Measure measure, int index, bool voice, RhythmLane? rhythm, ChordLane? chords, LyricLane? lyrics)
+    private static PlacedBar PlaceBar(Measure measure, int index, bool voice, RhythmLane? rhythm, ChordLane? chords, LyricLane? lyrics, TabLane? tab)
     {
         var bar = new PlacedBar { Measure = measure, Index = index };
         double head = Bravura.Get("noteheadBlack").Advance;
@@ -359,6 +365,10 @@ public static class ScoreEngraver
         if (lyrics is not null)
             foreach (var mark in lyrics.InBar(index).Where(m => m.Position < measure.Length)) bar.Lyrics.Add(mark);
         positions = positions.Concat(bar.Lyrics.Select(l => l.Position)).Distinct().Order().ToList();
+        // The TAB's fret numbers stand at moments of their own too.
+        if (tab is not null)
+            foreach (var note in tab.InBar(index).Where(n => n.Position < measure.Length)) bar.Tab.Add(note);
+        positions = positions.Concat(bar.Tab.Select(n => n.Position)).Distinct().Order().ToList();
         if (positions.Count == 0) positions.Add(0);
         double fixedX = 1.0, stretchX = 0;
         double? chordRight = null;   // where the last chord's diagram (or name) ends, with a little room
@@ -370,6 +380,13 @@ public static class ScoreEngraver
             double body = bar.Items.Where(p => p.Item.Start == pos).Select(p => p.Body)
                 .Concat(bar.Hits.Where(h => h.Position == pos).Select(h => h.Rest ? Bravura.Get(RestGlyph(h.Value)).Advance : SlashWidth + (h.Dotted ? 0.7 : 0)))
                 .DefaultIfEmpty(0).Max();
+            if (bar.Tab.Any(n => n.Position == pos))
+            {
+                // A fret number is centred over the column's middle (as a notehead is): room for it either side.
+                double half = TabNumberWidth(bar.Tab.Where(n => n.Position == pos).Max(n => n.Fret)) / 2 + 0.25;
+                pre = Math.Max(pre, half - ChordCentre);
+                body = Math.Max(body, ChordCentre + half);
+            }
             double colFixed = fixedX + pre;
             if (bar.Lyrics.FirstOrDefault(m => m.Position == pos) is { } lyric)
             {
@@ -512,6 +529,28 @@ public static class ScoreEngraver
         var words = new List<(LyricMark Mark, double Left, double Right)>();
         if (lyrics) bands.Add(new LaneBand(page, firstBar, lastBar, LaneKind.Lyrics, lyricBase - 2.4 * ss, lyricBase + 1.0 * ss));
 
+        // The TAB: the instrument's strings (string 1 at the top), "TAB" written down its start, a line at its left.
+        bool tab = score.Tab is not null;
+        int strings = score.Tab?.Strings ?? 6;
+        double tabTop = line.TabTop, gap = TabGap * ss, tabBottom = tabTop + (strings - 1) * gap;
+        var numberStyle = new TextStyle { Size = (float)(TabNumberSize * ss) };
+        if (tab)
+        {
+            for (int s = 0; s < strings; s++) canvas.Line(new PdfPoint(left, tabTop + s * gap), new PdfPoint(lineEnd, tabTop + s * gap), StaffLine * ss);
+            canvas.Line(new PdfPoint(left + StaffLine * ss / 2, tabTop), new PdfPoint(left + StaffLine * ss / 2, tabBottom), BarLine * ss);
+            double step = (strings - 1) * gap / 3;
+            var letters = new TextStyle { Size = (float)Math.Min(1.45 * gap, 0.95 * step), Bold = true };
+            double lx = left + 1.2 * ss;
+            foreach (var (letter, k) in new[] { ("T", 0), ("A", 1), ("B", 2) })
+            {
+                // Each letter in the middle of its third of the staff, the strings broken behind it.
+                double w = canvas.MeasureText(letter, letters), centre = tabTop + step * (k + 0.5), x0 = lx + (1.2 * gap - w) / 2;
+                canvas.Rectangle(x0 - 0.15 * ss, centre - 0.45 * letters.Size, w + 0.3 * ss, 0.9 * letters.Size, White);
+                canvas.Text(x0, centre + 0.36 * letters.Size, letter, letters);
+            }
+            bands.Add(new LaneBand(page, firstBar, lastBar, LaneKind.Tab, tabTop - gap, tabBottom + gap));
+        }
+
         // The tempo mark stands above everything else on the first line, above the rhythm staff's name when there is one.
         double markTop = chords ? line.ChordTop - 1.0 * ss
             : rhythm ? line.RhythmBase - (score.Rhythm!.Label.Length > 0 ? 8.2 : 6.2) * ss : top - 3.2 * ss;
@@ -578,10 +617,32 @@ public static class ScoreEngraver
                     // Each syllable centred under its note.
                     var col = b.Columns.First(c => c.Position == mark.Position);
                     double w = canvas.MeasureText(mark.Text, lyricStyle), cx = Xof(col.Fixed, col.Stretch) + ChordCentre * ss;
-                    canvas.Text(cx - w / 2, lyricBase, mark.Text, lyricStyle);                    words.Add((mark, cx - w / 2, cx + w / 2));
+                    canvas.Text(cx - w / 2, lyricBase, mark.Text, lyricStyle);
+                    words.Add((mark, cx - w / 2, cx + w / 2));
                     itemMaps.Add(new ItemMap(page, LaneKind.Lyrics, b.Index, mark.Position, 0,
                         new PdfRect(cx - Math.Max(w, 2 * ss) / 2 - 0.3 * ss, lyricBase - LyricSize * ss, Math.Max(w, 2 * ss) + 0.6 * ss, LyricSize * ss * 1.3)));
                 }
+            if (tab)
+            {
+                // Each fret number on its string, centred under the notes above, the string broken behind it.
+                foreach (var note in b.Tab)
+                {
+                    var col = b.Columns.First(c => c.Position == note.Position);
+                    string text = note.Fret.ToString();
+                    double w = canvas.MeasureText(text, numberStyle), cx = Xof(col.Fixed, col.Stretch) + ChordCentre * ss, sy = tabTop + (note.String - 1) * gap;
+                    canvas.Rectangle(cx - w / 2 - 0.15 * ss, sy - 0.62 * gap, w + 0.3 * ss, 1.24 * gap, White);
+                    canvas.Text(cx - w / 2, sy + 0.36 * TabNumberSize * ss, text, numberStyle);
+                    itemMaps.Add(new ItemMap(page, LaneKind.Tab, b.Index, note.Position, 0,
+                        new PdfRect(cx - Math.Max(w, 1.2 * ss) / 2 - 0.2 * ss, sy - 0.5 * gap, Math.Max(w, 1.2 * ss) + 0.4 * ss, gap), note.String));
+                }
+                double end = barX + width;
+                if (b.LastIndex == score.Bars.Count - 1)
+                {
+                    canvas.Line(new PdfPoint(end - 0.9 * ss, tabTop), new PdfPoint(end - 0.9 * ss, tabBottom), BarLine * ss);
+                    canvas.Line(new PdfPoint(end - 0.25 * ss, tabTop), new PdfPoint(end - 0.25 * ss, tabBottom), 0.5 * ss);
+                }
+                else canvas.Line(new PdfPoint(end, tabTop), new PdfPoint(end, tabBottom), BarLine * ss);
+            }
             barX += width;
         }
 
@@ -783,6 +844,9 @@ public static class ScoreEngraver
         foreach (var h in g) canvas.Line(new PdfPoint(StemX(h) + Stem * ss / 2, baseY - half), new PdfPoint(StemX(h) + Stem * ss / 2, end), Stem * ss);
         BeamBars(canvas, g.Select(h => (StemX(h), h.Flags)).ToList(), _ => end, true, ss);
     }
+
+    /// <summary>How wide a fret number is written, in staff spaces (Helvetica's digits are all 0.556 of the size).</summary>
+    private static double TabNumberWidth(int fret) => fret.ToString().Length * 0.556 * TabNumberSize;
 
     /// <summary>Times-Roman's widths of the printable ASCII letters (space to ~), in thousandths of the size.</summary>
     private static readonly short[] TimesWidths =

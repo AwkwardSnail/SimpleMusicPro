@@ -28,6 +28,12 @@ public sealed class ScoreProject
     public List<LyricMark> Lyrics { get; set; } = [];
     /// <summary>The melody as changed by hand, in the place of the voice track's notes; null while it is the MIDI file's.</summary>
     public List<MelodyNote>? Melody { get; set; }
+    /// <summary>Whether the TAB is part of the stack (off unless chosen), and its fret numbers.</summary>
+    public bool ShowTab { get; set; }
+    public List<TabNote> Tab { get; set; } = [];
+    /// <summary>The TAB's instrument (Guitar, Banjo or Mandolin) and its strings' pitches when not in standard tuning.</summary>
+    public string TabInstrument { get; set; } = "Guitar";
+    public List<int>? TabTuning { get; set; }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -139,10 +145,17 @@ public sealed class ScoreSession
             lyrics = new LyricLane();
             lyrics.Restore(Project.Lyrics.Where(l => l.Bar < bars.Count && l.Position < bars[l.Bar].Length));
         }
+        TabLane? tab = null;
+        if (Project.ShowTab)
+        {
+            var instrument = Instrument();
+            tab = new TabLane(instrument.Strings, instrument.HighestFret);
+            tab.Restore(Project.Tab.Where(t => t.Bar < bars.Count && t.Position < bars[t.Bar].Length));
+        }
         return new ScoreDocument
         {
             Title = Project.Title, Subtitle = Project.Subtitle, Tempo = Midi.TempoAt(0),
-            Bars = bars, ShowVoice = Project.ShowVoice, Rhythm = lane, Chords = chords, Lyrics = lyrics,
+            Bars = bars, ShowVoice = Project.ShowVoice, Rhythm = lane, Chords = chords, Lyrics = lyrics, Tab = tab,
         };
     }
 
@@ -189,8 +202,11 @@ public sealed class ScoreSession
         return (bars[bar].Start + position, bars[bar].Start + bars[bar].Length);
     }
 
-    /// <summary>Changes the melody as one step; the first change makes the voice track's notes the score's own.</summary>
-    private T EditMelody<T>(Func<List<MelodyNote>, T> edit)
+    /// <summary>
+    /// Changes the melody as one step; the first change makes the voice track's notes the score's own. With the TAB
+    /// in the stack, the numbers of the part changed (a bar, from a place, so long) are written again from its notes.
+    /// </summary>
+    private T EditMelody<T>(Func<List<MelodyNote>, T> edit, Func<T, (int Bar, int Position, int Length)?>? changed = null)
     {
         T result = default!;
         var notes = Melody().ToList();
@@ -198,8 +214,72 @@ public sealed class ScoreSession
         {
             result = edit(notes);
             p.Melody = [.. notes.OrderBy(n => n.Start)];
+            if (p.ShowTab && changed?.Invoke(result) is (var bar, var position, var length)) Retab(p, notes, bar, position, length);
         });
         return result;
+    }
+
+    /// <summary>The instrument of the TAB.</summary>
+    public Instrument Instrument() => Score.Instrument.Named(Project.TabInstrument);
+
+    /// <summary>The pitches its strings are tuned to, string 1 first.</summary>
+    public IReadOnlyList<int> Tuning() => Instrument().Tuning(Project.TabTuning);
+
+    /// <summary>The bar a moment is in, and its place in it.</summary>
+    private (int Bar, int Position)? BarOf(long moment)
+    {
+        var bars = Bars();
+        for (int k = 0; k < bars.Count; k++)
+            if (moment >= bars[k].Start && moment < bars[k].Start + bars[k].Length) return (k, (int)(moment - bars[k].Start));
+        return null;
+    }
+
+    /// <summary>Writes again the TAB numbers of part of a bar from the notes that start there.</summary>
+    private void Retab(ScoreProject p, IReadOnlyList<MelodyNote> notes, int bar, int position, int length)
+    {
+        var bars = Bars();
+        if (bar < 0 || bar >= bars.Count) return;
+        length = Math.Max(1, length);
+        long from = bars[bar].Start + position, to = from + length;
+        p.Tab.RemoveAll(t => t.Bar == bar && t.Position >= position && t.Position < position + length);
+        var instrument = Instrument();
+        var tuning = Tuning();
+        foreach (var note in notes.Where(n => n.Start >= from && n.Start < to))
+            foreach (var (str, fret) in instrument.Place(note.Pitches, tuning))
+                p.Tab.Add(new TabNote(bar, (int)(note.Start - bars[bar].Start), str, fret));
+        p.Tab = [.. p.Tab.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
+    }
+
+    /// <summary>The TAB numbers for all the melody's notes, on the instrument as tuned.</summary>
+    private List<TabNote> TabFromNotes()
+    {
+        var instrument = Instrument();
+        var tuning = Tuning();
+        var tab = new List<TabNote>();
+        foreach (var note in Melody())
+            if (BarOf(note.Start) is (var bar, var position))
+                foreach (var (str, fret) in instrument.Place(note.Pitches, tuning)) tab.Add(new TabNote(bar, position, str, fret));
+        return [.. tab.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
+    }
+
+    /// <summary>Writes the whole TAB again from the melody's notes, in the place of the numbers there; one step.</summary>
+    public void TakeTabFromNotes() => Change(p => p.Tab = TabFromNotes());
+
+    /// <summary>
+    /// Chooses the TAB's instrument and tuning (null for standard, else custom even when it is the same) as one step. With <paramref name="rewrite"/> the
+    /// numbers are written again from the notes; else those on strings the instrument does not have are dropped.
+    /// </summary>
+    public void SetInstrument(string name, IReadOnlyList<int>? tuning, bool rewrite)
+    {
+        var instrument = Score.Instrument.Named(name);
+        bool custom = tuning is not null && instrument.Tuning(tuning) == tuning;
+        Change(p =>
+        {
+            p.TabInstrument = instrument.Name;
+            p.TabTuning = custom ? [.. tuning!] : null;
+            if (rewrite) p.Tab = TabFromNotes();
+            else p.Tab.RemoveAll(t => t.String > instrument.Strings || t.Fret > instrument.HighestFret);
+        });
     }
 
     /// <summary>The note sounding at a place, or null for a rest.</summary>
@@ -209,21 +289,23 @@ public sealed class ScoreSession
     public MelodyNote AddNote(int bar, int position, int length, int pitch, bool flats)
     {
         var (moment, end) = Place(bar, position);
-        return EditMelody(n => MelodyEdit.Add(n, moment, length, pitch, flats, end));
+        return EditMelody(n => MelodyEdit.Add(n, moment, length, pitch, flats, end), note => (bar, position, note.Length));
     }
 
     /// <summary>Puts a rest of a length at a place (shortening or taking away the notes there); one step.</summary>
     public void AddRest(int bar, int position, int length)
     {
         var (moment, end) = Place(bar, position);
-        EditMelody(n => { MelodyEdit.Clear(n, moment, (int)Math.Min(length, end - moment)); return 0; });
+        int cleared = (int)Math.Min(length, end - moment);
+        EditMelody(n => { MelodyEdit.Clear(n, moment, cleared); return 0; }, _ => (bar, position, cleared));
     }
 
     /// <summary>Takes away the note sounding at a place (a rest takes its place); one step.</summary>
     public void RemoveNote(int bar, int position)
     {
         if (NoteAt(bar, position) is not { } note) return;
-        EditMelody(n => n.RemoveAll(x => x.Start == note.Start));
+        var at = BarOf(note.Start);
+        EditMelody(n => n.RemoveAll(x => x.Start == note.Start), _ => at is (var b, var p) ? (b, p, note.Length) : null);
     }
 
     /// <summary>Gives the note sounding at a place another length, cut to fit its bar; one step. Returns it, or null for none.</summary>
@@ -231,7 +313,9 @@ public sealed class ScoreSession
     {
         if (NoteAt(bar, position) is not { } note) return null;
         long end = Bars().Where(m => m.Start <= note.Start).Select(m => m.Start + m.Length).DefaultIfEmpty(note.End).Last();
-        return EditMelody(n => MelodyEdit.SetLength(n, note.Start, length, end));
+        var at = BarOf(note.Start);
+        return EditMelody(n => MelodyEdit.SetLength(n, note.Start, length, end),
+            changed => at is (var b, var p) ? (b, p, Math.Max(note.Length, changed?.Length ?? 0)) : null);
     }
 
     /// <summary>Gives the note sounding at a place another pitch (and spelling); one step. Returns it, or null for none.</summary>
@@ -243,8 +327,28 @@ public sealed class ScoreSession
             int i = n.FindIndex(x => x.Start == note.Start);
             n[i] = note with { Pitches = [Math.Clamp(pitch, 0, 127)], Flats = flats };
             return n[i];
-        });
+        }, changed => BarOf(changed.Start) is (var b, var p) ? (b, p, 1) : null);
     }
+
+    /// <summary>Writes a fret number on a string at a place (in the place of the one there), as one step.</summary>
+    public TabNote SetTab(int bar, int position, int @string, int fret)
+    {
+        Place(bar, position);   // inside the bar
+        var instrument = Instrument();
+        var lane = new TabLane(instrument.Strings, instrument.HighestFret);
+        lane.Restore(Project.Tab);
+        TabNote note = null!;
+        Change(p =>
+        {
+            note = lane.Set(bar, position, @string, fret);
+            p.Tab = [.. lane.Notes.OrderBy(n => n.Bar).ThenBy(n => n.Position).ThenBy(n => n.String)];
+        });
+        return note;
+    }
+
+    /// <summary>Takes away the fret number on a string at a place, as one step.</summary>
+    public void RemoveTab(int bar, int position, int @string) =>
+        Change(p => p.Tab.RemoveAll(n => n.Bar == bar && n.Position == position && n.String == @string));
 
     /// <summary>Goes back to the voice track's notes, as they are in the MIDI file; one step.</summary>
     public void TakeNotesFromMidi() => Change(p => p.Melody = null);
