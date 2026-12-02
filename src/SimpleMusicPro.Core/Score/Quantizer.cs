@@ -38,7 +38,8 @@ public static class Quantizer
     /// The bars of one track. Notes that start together become a chord; a note lasts until the next one starts
     /// at most, so the track reads as a single line (a melody, or chords one after another).
     /// </summary>
-    public static IReadOnlyList<Measure> Voice(MidiFile midi, MidiTrack track)
+    /// <param name="atLeast">The fewest bars to write: more than the notes fill, empty ones after them.</param>
+    public static IReadOnlyList<Measure> Voice(MidiFile midi, MidiTrack track, int atLeast = 0)
     {
         double unit = midi.TicksPerQuarter / 4.0; // a sixteenth note, in ticks
         long Slot(long ticks) => (long)Math.Round(ticks / unit);
@@ -49,7 +50,7 @@ public static class Quantizer
         long start = 0;
         bool pickup = false;
         int first = 0; // the first segment that can still reach this bar
-        while (start < total || measures.Count == 0)
+        while (start < total || measures.Count < Math.Max(1, atLeast))
         {
             var ts = midi.TimeSignatureAt((long)Math.Round(start * unit));
             int key = midi.KeySignatures.LastOrDefault(k => Slot(k.Time) <= start)?.Sharps ?? 0;

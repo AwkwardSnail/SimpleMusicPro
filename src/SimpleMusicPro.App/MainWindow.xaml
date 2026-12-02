@@ -17,6 +17,7 @@
                         <Setter Property="Margin" Value="0,0,4,0" />
                     </Style>
                 </WrapPanel.Resources>
+                <Button Content="New…" Click="New_Click" ToolTip="Start a blank score: choose its time, key, tempo and bars" />
                 <Button Content="Open MIDI…" Click="OpenMidi_Click" ToolTip="Start a score from a MIDI file" />
                 <Button Content="Open…" Click="Open_Click" ToolTip="Open a SimpleMusic Pro score (Ctrl+O)" />
                 <Button Content="Save" Click="Save_Click" ToolTip="Save the score (Ctrl+S)" />
@@ -63,7 +64,10 @@
                         <TextBlock Text="Title" Foreground="{StaticResource GreenDimBrush}" />
                         <TextBox x:Name="TitleBox" Margin="0,2,0,8" LostKeyboardFocus="Heading_Changed" />
                         <TextBlock Text="Under the title" Foreground="{StaticResource GreenDimBrush}" />
-                        <TextBox x:Name="SubtitleBox" Margin="0,2,0,16" LostKeyboardFocus="Heading_Changed" />
+                        <TextBox x:Name="SubtitleBox" Margin="0,2,0,8" LostKeyboardFocus="Heading_Changed" />
+                        <TextBlock Text="Bars" Foreground="{StaticResource GreenDimBrush}" />
+                        <TextBox x:Name="BarsBox" Margin="0,2,0,16" Width="80" HorizontalAlignment="Left" LostKeyboardFocus="Bars_Changed" KeyDown="BarsBox_KeyDown"
+                                 ToolTip="How many bars the score has: more can be added at the end; bars with something in them stay" />
 
                         <TextBlock Text="Staves, top to bottom" FontWeight="SemiBold" Margin="0,0,0,8" />
                         <CheckBox x:Name="ChordsCheck" Content="Chord diagrams" Margin="0,0,0,12" Click="Stack_Changed" />
@@ -71,7 +75,7 @@
                         <TextBlock Text="Name shown at the left" Foreground="{StaticResource GreenDimBrush}" Margin="24,0,0,0" />
                         <TextBox x:Name="RhythmLabelBox" Margin="24,2,0,12" LostKeyboardFocus="Heading_Changed" />
                         <CheckBox x:Name="VoiceCheck" Content="Voice staff (notes)" Margin="0,0,0,4" Click="Stack_Changed" />
-                        <TextBlock Text="From the MIDI track" Foreground="{StaticResource GreenDimBrush}" Margin="24,0,0,0" />
+                        <TextBlock x:Name="TrackLabel" Text="From the MIDI track" Foreground="{StaticResource GreenDimBrush}" Margin="24,0,0,0" />
                         <ComboBox x:Name="TrackBox" Margin="24,2,0,12" SelectionChanged="Track_Changed" />
                         <Button x:Name="TakeNotesButton" Content="Take the notes from the MIDI file" Margin="24,0,0,12" HorizontalAlignment="Left"
                                 Click="TakeNotes_Click" ToolTip="Put back the voice track's notes as they are in the MIDI file, in the place of the notes changed by hand" />
@@ -94,6 +98,10 @@
                         </StackPanel>
 
                         <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GreenDimBrush}" Margin="0,8,0,0">
+                            New… starts a blank score, to write in from the start; Open MIDI… starts one from a
+                            MIDI file. The number of bars can be changed in Bars above.
+                        </TextBlock>
+                        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource GreenDimBrush}" Margin="0,10,0,0">
                             Places to add things show as shapes. Point at a bar of the voice or rhythm staff: one large
                             circle stands for the whole bar. Point at it to show its halves (triangles), at a half to
                             show its beats (squares), then eighths (diamonds) and sixteenths (small dots). Click a
@@ -140,7 +148,7 @@
                     <StackPanel x:Name="Pages" HorizontalAlignment="Center" Margin="24" />
                     <TextBlock x:Name="EmptyHint" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="40,120,40,0" TextWrapping="Wrap"
                                Foreground="{StaticResource GreenDimBrush}" TextAlignment="Center"
-                               Text="Open a MIDI file to begin (Open MIDI…, or drop the file here)." />
+                               Text="Start a blank score with New…, or open a MIDI file (Open MIDI…, or drop the file here)." />
                 </Grid>
             </ScrollViewer>
         </Grid>

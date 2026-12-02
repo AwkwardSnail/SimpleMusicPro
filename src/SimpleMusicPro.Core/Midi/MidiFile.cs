@@ -73,6 +73,30 @@ public sealed class MidiFile
 
     public static MidiFile Read(string path) => Read(File.ReadAllBytes(path));
 
+    /// <summary>
+    /// A MIDI file with no notes, for a score started blank: its tempo, time signature and key, and one empty track
+    /// named "Voice" for the notes.
+    /// </summary>
+    /// <param name="sharps">The key: sharps (above 0) or flats (below 0), -7 to 7.</param>
+    public static byte[] Blank(int numerator, int denominator, int sharps, bool minor, double beatsPerMinute)
+    {
+        if (numerator is < 1 or > 32) throw new ArgumentOutOfRangeException(nameof(numerator));
+        if (denominator is not (2 or 4 or 8 or 16)) throw new ArgumentOutOfRangeException(nameof(denominator));
+        int us = (int)Math.Round(60_000_000 / Math.Clamp(beatsPerMinute, 20, 400));
+        byte[] Track(params byte[][] events)
+        {
+            var body = events.SelectMany(e => e).Concat(new byte[] { 0, 0xFF, 0x2F, 0 }).ToArray();
+            return [.. "MTrk"u8.ToArray(), (byte)(body.Length >> 24), (byte)(body.Length >> 16), (byte)(body.Length >> 8), (byte)body.Length, .. body];
+        }
+        var conductor = Track(
+            [0, 0xFF, 0x51, 3, (byte)(us >> 16), (byte)(us >> 8), (byte)us],
+            [0, 0xFF, 0x58, 4, (byte)numerator, (byte)Math.Log2(denominator), 24, 8],
+            [0, 0xFF, 0x59, 2, (byte)(sbyte)Math.Clamp(sharps, -7, 7), (byte)(minor ? 1 : 0)]);
+        var voice = Track([0, 0xFF, 0x03, 5, .. "Voice"u8.ToArray()]);
+        byte[] header = [.. "MThd"u8.ToArray(), 0, 0, 0, 6, 0, 1, 0, 2, 480 >> 8, 480 & 0xFF];
+        return [.. header, .. conductor, .. voice];
+    }
+
     /// <exception cref="InvalidDataException">The data is not a MIDI file.</exception>
     public static MidiFile Read(byte[] data)
     {
@@ -105,6 +129,8 @@ public sealed class MidiFile
             list.GroupBy(time).Select(g => g.Last()).OrderBy(time).ToList();
         // A track that only carries the conductor's events (no notes) is the "tempo map": it is not offered as a part.
         var parts = tracks.Where(tr => tr.Notes.Count > 0 || tr.Lyrics.Count > 0).ToList();
+        // A file with no notes at all (a blank score's) keeps its last track as an empty part, to write notes in.
+        if (parts.Count == 0 && tracks.Count > 0) parts.Add(tracks[^1]);
         string title = tracks.FirstOrDefault(tr => tr.Notes.Count == 0 && tr.Name.Length > 0)?.Name ?? "";
         return new MidiFile
         {

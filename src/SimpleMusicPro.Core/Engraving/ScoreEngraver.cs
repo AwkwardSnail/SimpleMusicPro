@@ -721,7 +721,7 @@ public static class ScoreEngraver
             int restSteps = name == "restWhole" ? 6 : 4;   // a whole rest hangs from the fourth line; the others are centred on the middle line
             double rx = whole ? barX + (barWidth - Bravura.Get(name).Advance * ss) / 2 : x;
             Place(canvas, name, rx, StepY(top, ss, restSteps), ss);
-            if (item.Dotted) Place(canvas, "augmentationDot", rx + Bravura.Get(name).Advance * ss + 0.3 * ss, StepY(top, ss, 5), ss);
+            if (item.Dotted && !whole) Place(canvas, "augmentationDot", rx + Bravura.Get(name).Advance * ss + 0.3 * ss, StepY(top, ss, 5), ss);   // a whole bar's rest takes no dot
             return new PdfRect(rx - 0.3 * ss, top, Bravura.Get(name).Advance * ss + 0.6 * ss, 4 * ss);
         }
 

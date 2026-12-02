@@ -1,6 +1,7 @@
 <div class="window">
     <!-- The toolbar: files, undo, and the length of the next strum or note. -->
     <div class="toolbar">
+        <button @onclick="NewClick" title="Start a blank score: choose its time, key, tempo and bars">New…</button>
         <button @onclick="OpenMidiClick" title="Start a score from a MIDI file">Open MIDI…</button>
         <button @onclick="OpenClick" title="Open a SimpleMusic Pro score (Ctrl+O)">Open…</button>
         <button @onclick="() => Save()" disabled="@(_session is null)" title="Save the score to your downloads (Ctrl+S)">Save</button>
@@ -34,7 +35,10 @@
                 <label class="dim" for="title">Title</label>
                 <input id="title" @bind="_title" @bind:after="HeadingChanged" />
                 <label class="dim" for="subtitle">Under the title</label>
-                <input id="subtitle" @bind="_subtitle" @bind:after="HeadingChanged" class="gap" />
+                <input id="subtitle" @bind="_subtitle" @bind:after="HeadingChanged" />
+                <label class="dim" for="bars">Bars</label>
+                <input id="bars" class="gap bars" type="number" min="1" max="@ScoreSession.MaxBars" @bind="_bars" @bind:after="BarsChanged"
+                       title="How many bars the score has: more can be added at the end; bars with something in them stay" />
 
                 <div class="head">Staves, top to bottom</div>
                 <label class="check gap"><input type="checkbox" checked="@_showChords" @onchange='e => StackChanged("chords", (bool)e.Value!)' /> Chord diagrams</label>
@@ -45,14 +49,17 @@
                 </div>
                 <label class="check"><input type="checkbox" checked="@_showVoice" @onchange='e => StackChanged("voice", (bool)e.Value!)' /> Voice staff (notes)</label>
                 <div class="indent">
-                    <label class="dim" for="track">From the MIDI track</label>
-                    <select id="track" value="@_track" @onchange="TrackChanged" class="gap">
-                        @for (int i = 0; i < _tracks.Count; i++)
-                        {
-                            <option value="@i">@_tracks[i]</option>
-                        }
-                    </select>
-                    @if (_session?.MelodyChanged == true)
+                    @if (_session?.Project.Blank != true)
+                    {
+                        <label class="dim" for="track">From the MIDI track</label>
+                        <select id="track" value="@_track" @onchange="TrackChanged" class="gap">
+                            @for (int i = 0; i < _tracks.Count; i++)
+                            {
+                                <option value="@i">@_tracks[i]</option>
+                            }
+                        </select>
+                    }
+                    @if (_session is { MelodyChanged: true, Project.Blank: false })
                     {
                         <button class="gap" @onclick="TakeNotes" title="Put back the voice track's notes as they are in the MIDI file">Take the notes from the MIDI file</button>
                     }
@@ -105,6 +112,10 @@
                 }
 
                 <p class="dim help">
+                    New… starts a blank score, to write in from the start; Open MIDI… starts one from a MIDI file.
+                    The number of bars can be changed in Bars above.
+                </p>
+                <p class="dim help">
                     Places to add things show as shapes. Point at a bar of the voice or rhythm staff: one large
                     circle stands for the whole bar. Point at it to show its halves (triangles), at a half to
                     show its beats (squares), then eighths (diamonds) and sixteenths (small dots). Click a
@@ -149,7 +160,7 @@
         <div class="preview">
             @if (_session is null)
             {
-                <div class="hint">Open a MIDI file to begin (Open MIDI…).</div>
+                <div class="hint">Start a blank score with New…, or open a MIDI file (Open MIDI…).</div>
             }
             <div class="pages">
                 @for (int p = 0; p < _svgs.Count; p++)
@@ -221,6 +232,43 @@
     </div>
 
     <div class="status">@_status</div>
+
+    @if (_newScore is { } ns)
+    {
+        <div class="modal-back">
+            <div class="modal" role="dialog" aria-label="New score">
+                <div class="head">New score</div>
+                <label class="dim" for="newtitle">Title</label>
+                <input id="newtitle" @bind="ns.Title" @bind:event="oninput" />
+                <label class="dim" for="newtime">Time signature</label>
+                <select id="newtime" @bind="ns.Time">
+                    @for (int i = 0; i < BlankChoices.Times.Length; i++)
+                    {
+                        <option value="@i">@BlankChoices.Times[i].Name</option>
+                    }
+                </select>
+                <label class="dim" for="newkey">Key</label>
+                <select id="newkey" @bind="ns.Key">
+                    @for (int i = 0; i < BlankChoices.Keys.Length; i++)
+                    {
+                        <option value="@i">@BlankChoices.Keys[i].Name</option>
+                    }
+                </select>
+                <label class="dim" for="newtempo">Tempo (beats a minute)</label>
+                <input id="newtempo" type="number" min="20" max="400" @bind="ns.Tempo" @bind:event="oninput" />
+                <label class="dim" for="newbars">Bars (more can be added later)</label>
+                <input id="newbars" type="number" min="1" max="@ScoreSession.MaxBars" @bind="ns.Bars" @bind:event="oninput" />
+                @if (ns.Problem is { } problem)
+                {
+                    <div class="problem">@problem</div>
+                }
+                <div class="buttons">
+                    <button @onclick="StartBlank">Start</button>
+                    <button @onclick="() => _newScore = null">Cancel</button>
+                </div>
+            </div>
+        </div>
+    }
 
     <InputFile id="midiInput" class="hidden" accept=".mid,.midi" OnChange="FilesChosen" />
     <InputFile id="openInput" class="hidden" accept=".smpro,.mid,.midi" multiple OnChange="FilesChosen" />

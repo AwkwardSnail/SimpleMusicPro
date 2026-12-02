@@ -41,6 +41,10 @@ public sealed class ScoreProject
     /// in; null when the score only names its MIDI file.
     /// </summary>
     public string? MidiData { get; set; }
+    /// <summary>A score started blank (its MIDI file made up, with no notes), not from a MIDI file.</summary>
+    public bool Blank { get; set; }
+    /// <summary>The fewest bars the score has: more than its MIDI file's notes fill (0 for as many as they fill).</summary>
+    public int BarCount { get; set; }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -68,7 +72,7 @@ public sealed class ScoreSession
 {
     private readonly Stack<string> _undo = new(), _redo = new();
     private IReadOnlyList<Measure>? _bars;
-    private int _barsTrack = -1;
+    private int _barsTrack = -1, _barsAtLeast;
 
     public ScoreProject Project { get; private set; } = new();
     public MidiFile? Midi { get; private set; }
@@ -105,11 +109,66 @@ public sealed class ScoreSession
         return session;
     }
 
+    /// <summary>
+    /// Starts a blank score: no notes, in a time signature and key, at a tempo, with so many empty bars. Its MIDI file
+    /// is made up and kept in the score when it is saved.
+    /// </summary>
+    public static ScoreSession Blank(string title, int numerator, int denominator, int sharps, bool minor, double beatsPerMinute, int bars)
+    {
+        var session = FromMidi(MidiFile.Blank(numerator, denominator, sharps, minor, beatsPerMinute), "Blank.mid");
+        session.Project.Blank = true;
+        session.Project.BarCount = Math.Clamp(bars, 1, MaxBars);
+        session.Project.Title = title.Trim();
+        session.Project.Lyrics = [];
+        session._bars = null;
+        return session;
+    }
+
+    /// <summary>The most bars a score can be given.</summary>
+    public const int MaxBars = 999;
+
+    /// <summary>How many bars the score has.</summary>
+    public int BarTotal => Bars().Count;
+
+    /// <summary>The fewest bars the score can be cut to: those its MIDI file's notes fill, and those with anything in them.</summary>
+    public int FewestBars
+    {
+        get
+        {
+            if (Midi is null || Midi.Tracks.Count == 0) return 1;
+            int own = Quantizer.Voice(Midi, Midi.Tracks[Math.Clamp(Project.VoiceTrack, 0, Midi.Tracks.Count - 1)]).Count;
+            var p = Project;
+            int used = new[]
+            {
+                p.Rhythm.Select(h => h.Bar).DefaultIfEmpty(-1).Max(), p.Chords.Select(c => c.Bar).DefaultIfEmpty(-1).Max(),
+                p.Lyrics.Select(l => l.Bar).DefaultIfEmpty(-1).Max(), p.Tab.Select(t => t.Bar).DefaultIfEmpty(-1).Max(),
+                (p.Melody ?? []).Select(n => BarOf(n.Start)?.Bar ?? int.MaxValue - 1).DefaultIfEmpty(-1).Max(),
+            }.Max() + 1;
+            return Math.Max(1, Math.Max(own, used));
+        }
+    }
+
+    /// <summary>Gives the score so many bars (no fewer than <see cref="FewestBars"/>), as one step; returns how many it has.</summary>
+    public int SetBarCount(int bars)
+    {
+        bars = Math.Clamp(bars, FewestBars, MaxBars);
+        Change(p => p.BarCount = bars);
+        _bars = null;
+        return BarTotal;
+    }
+
     /// <summary>Opens a saved score; its MIDI file must still be where it was (or beside the project file).</summary>
     /// <exception cref="FileNotFoundException">The MIDI file the score is made from cannot be found.</exception>
     public static ScoreSession Open(string projectPath)
     {
         var project = ScoreProject.FromJson(File.ReadAllText(projectPath));
+        if (project.Blank && project.MidiData is not null)
+        {
+            // A blank score's made-up MIDI file is carried in the score.
+            var blank = OpenFrom(File.ReadAllText(projectPath), null);
+            blank.ProjectPath = Path.GetFullPath(projectPath);
+            return blank;
+        }
         string folder = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
         string midiPath = Path.IsPathRooted(project.MidiFile) ? project.MidiFile : Path.GetFullPath(Path.Combine(folder, project.MidiFile));
         if (!File.Exists(midiPath))
@@ -165,8 +224,15 @@ public sealed class ScoreSession
     {
         string full = Path.GetFullPath(path), folder = Path.GetDirectoryName(full)!;
         // Kept relative when the MIDI file is beside the project or below it, so the two can be moved together.
-        string relative = Path.GetRelativePath(folder, MidiPath ?? "");
-        Project.MidiFile = !relative.StartsWith("..") && !Path.IsPathRooted(relative) ? relative : MidiPath ?? "";
+        if (MidiPath is null)
+        {
+            // No MIDI file on disk (a blank score, or one opened from a score that carried it): carried in the score.
+            File.WriteAllText(full, SaveWithMidi());
+            ProjectPath = full;
+            return;
+        }
+        string relative = Path.GetRelativePath(folder, MidiPath);
+        Project.MidiFile = !relative.StartsWith("..") && !Path.IsPathRooted(relative) ? relative : MidiPath;
         File.WriteAllText(full, Project.ToJson());
         ProjectPath = full;
         Modified = false;
@@ -226,7 +292,11 @@ public sealed class ScoreSession
     {
         if (Midi is null || Midi.Tracks.Count == 0) return [];
         int track = Math.Clamp(Project.VoiceTrack, 0, Midi.Tracks.Count - 1);
-        if (_bars is null || _barsTrack != track) { _bars = Quantizer.Voice(Midi, Midi.Tracks[track]); _barsTrack = track; }
+        if (_bars is null || _barsTrack != track || _barsAtLeast != Project.BarCount)
+        {
+            _bars = Quantizer.Voice(Midi, Midi.Tracks[track], Project.BarCount);
+            (_barsTrack, _barsAtLeast) = (track, Project.BarCount);
+        }
         return _bars;
     }
 

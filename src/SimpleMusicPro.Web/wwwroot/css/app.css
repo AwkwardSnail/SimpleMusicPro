@@ -138,6 +138,23 @@ input:focus, select:focus, button:focus-visible { outline: 1px solid var(--green
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 26px;
 }
 
+.panel input.bars { width: 90px; }
+
+.modal-back {
+    position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.55);
+    display: flex; align-items: center; justify-content: center;
+}
+.modal {
+    width: 380px; max-width: calc(100vw - 32px); padding: 14px 18px 16px;
+    background: var(--bar); border: 1px solid var(--line-hover); border-radius: 6px;
+}
+.modal .head { font-weight: 600; margin-bottom: 10px; }
+.modal label { display: block; }
+.modal input, .modal select { margin: 2px 0 10px; }
+.modal .problem { color: #e0a0a0; margin-bottom: 8px; }
+.modal .buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.modal .buttons button { min-width: 80px; }
+
 .hidden { display: none; }
 
 #blazor-error-ui {

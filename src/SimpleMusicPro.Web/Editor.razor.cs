@@ -25,7 +25,7 @@ public partial class Editor : IDisposable
     private List<MarkupString> _svgs = [];
     private double _zoom = 1.3;
     private ItemMap? _selected;
-    private string _status = "Open a MIDI file to begin.";
+    private string _status = "Start a blank score (New…) or open a MIDI file to begin.";
     private string? _focus;   // the element to focus once drawn
 
     private const double Space = 5.6;               // the staff space the pages are drawn with, in points
@@ -77,6 +77,46 @@ public partial class Editor : IDisposable
 
     private const long MaxFile = 20_000_000;
     private string? _pendingScore;   // a score opened without its MIDI file, waiting for it
+
+    // A blank score: what it starts with, asked in a small window.
+
+    private sealed class NewScore
+    {
+        public string Title = "";
+        public int Time, Key;
+        public double Tempo = BlankChoices.DefaultTempo;
+        public int Bars = BlankChoices.DefaultBars;
+        public string? Problem;
+    }
+
+    private NewScore? _newScore;
+
+    private void NewClick()
+    {
+        if (!ConfirmDiscard()) return;
+        _menu = null;
+        _picker = null;
+        _newScore = new NewScore();
+        _focus = "newtitle";
+    }
+
+    private void StartBlank()
+    {
+        if (_newScore is not { } ns) return;
+        if (ns.Tempo is < 20 or > 400) { ns.Problem = "The tempo is a number of beats a minute, from 20 to 400."; return; }
+        if (ns.Bars < 1 || ns.Bars > ScoreSession.MaxBars) { ns.Problem = $"The bars are a number from 1 to {ScoreSession.MaxBars}."; return; }
+        var time = BlankChoices.Times[Math.Clamp(ns.Time, 0, BlankChoices.Times.Length - 1)];
+        var key = BlankChoices.Keys[Math.Clamp(ns.Key, 0, BlankChoices.Keys.Length - 1)];
+        _newScore = null;
+        _session = ScoreSession.Blank(ns.Title, time.Numerator, time.Denominator, key.Sharps, false, ns.Tempo, ns.Bars);
+        _selected = null;
+        _fileName = null;
+        FillPanel();
+        double room = JsNow.Invoke<double>("smp.width", ".preview") - 2 * 24 - 20;
+        if (room > 200) _zoom = Math.Clamp(room / (595.28 * 96 / 72), 0.5, 3);
+        Refresh();
+        Show($"A blank score of {_session.BarTotal} bars. Point at a bar of the voice staff, click the circle to pin it on a note, then click a shape to put the note there.");
+    }
 
     private void OpenMidiClick()
     {
@@ -175,7 +215,7 @@ public partial class Editor : IDisposable
 
     private string _title = "", _subtitle = "", _rhythmLabel = "";
     private bool _showChords, _showRhythm, _showVoice, _showLyrics, _showTab;
-    private int _track;
+    private int _track, _bars;
     private List<string> _tracks = [];
     private bool _hasWords;
 
@@ -194,6 +234,18 @@ public partial class Editor : IDisposable
             _tracks.Add($"{i + 1}. {t.Title(i + 1)} ({t.Notes.Count} notes, {kind})");
         }
         _track = p.VoiceTrack;
+        _bars = _session.BarTotal;
+    }
+
+    private void BarsChanged()
+    {
+        if (_session is null) return;
+        if (_bars == _session.BarTotal) return;
+        int asked = _bars;
+        _bars = _session.SetBarCount(asked);
+        _selected = null;
+        Refresh();
+        Show(_bars > asked ? $"The score keeps {_bars} bars: the bars up to there have something in them." : $"The score has {_bars} bars.");
     }
 
     private void HeadingChanged()
@@ -489,6 +541,12 @@ public partial class Editor : IDisposable
                 if (name is not null) PickChord(name);
                 return true;
             }
+            return false;
+        }
+        if (_newScore is not null)
+        {
+            if (key == "Escape") { _newScore = null; return true; }
+            if (key == "Enter") { StartBlank(); return true; }
             return false;
         }
         if (typing && !ctrl) return false;

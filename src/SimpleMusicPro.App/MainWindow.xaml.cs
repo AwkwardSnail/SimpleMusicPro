@@ -38,13 +38,27 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             // A MIDI or score file given on the command line, or opened with the program, opens straight away.
-            Show("Open a MIDI file to begin.");
+            Show("Start a blank score (New…) or open a MIDI file to begin.");
             var args = Environment.GetCommandLineArgs();
             if (args.Length > 1 && File.Exists(args[1])) OpenAny(args[1]);
         };
     }
 
     // ------------------------------------------------------------------ files
+
+    private void New_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmDiscard()) return;
+        var dialog = new NewScoreWindow { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is null) return;
+        _session = dialog.Result;
+        _selected = null;
+        FillPanel();
+        double room = PreviewScroll.ActualWidth - 2 * 24 - SystemParameters.VerticalScrollBarWidth - 4;
+        if (room > 200) _zoom = Math.Clamp(room / (595.28 * 96 / 72), 0.5, 3);
+        Refresh();
+        Show($"A blank score of {_session.BarTotal} bars. Point at a bar of the voice staff, click the circle to pin it on a note, then click a shape to put the note there.");
+    }
 
     private void OpenMidi_Click(object sender, RoutedEventArgs e)
     {
@@ -108,7 +122,9 @@ public partial class MainWindow : Window
         {
             _session.Save(path);
             UpdateTitle();
-            Show($"Saved {System.IO.Path.GetFileName(path)}. Keep the MIDI file with it: the notes come from there.");
+            Show(_session.MidiPath is null
+                ? $"Saved {System.IO.Path.GetFileName(path)}."
+                : $"Saved {System.IO.Path.GetFileName(path)}. Keep the MIDI file with it: the notes come from there.");
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -169,6 +185,10 @@ public partial class MainWindow : Window
             FillTabOptions();
             LyricsCheck.IsEnabled = _session.Project.ShowVoice;
             TakeWordsButton.Visibility = _session.MidiHasWords ? Visibility.Visible : Visibility.Collapsed;
+            BarsBox.Text = _session.BarTotal.ToString();
+            // A blank score has no MIDI file of its own to take tracks or notes from.
+            var fromMidi = _session.Project.Blank ? Visibility.Collapsed : Visibility.Visible;
+            TrackLabel.Visibility = TrackBox.Visibility = fromMidi;
             TrackBox.Items.Clear();
             for (int i = 0; i < _session.Midi.Tracks.Count; i++)
             {
@@ -188,6 +208,28 @@ public partial class MainWindow : Window
         if (title == _session.Project.Title && subtitle == _session.Project.Subtitle && label == _session.Project.RhythmLabel) return;
         _session.Change(p => { p.Title = title; p.Subtitle = subtitle; p.RhythmLabel = label; });
         Refresh();
+    }
+
+    private void Bars_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_updating || _session is null) return;
+        if (!int.TryParse(BarsBox.Text.Trim(), out int bars) || bars == _session.BarTotal)
+        {
+            BarsBox.Text = _session.BarTotal.ToString();
+            return;
+        }
+        int now = _session.SetBarCount(bars);
+        BarsBox.Text = now.ToString();
+        _selected = null;
+        Refresh();
+        Show(now > bars ? $"The score keeps {now} bars: the bars up to there have something in them." : $"The score has {now} bars.");
+    }
+
+    private void BarsBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        Bars_Changed(sender, e);
+        e.Handled = true;
     }
 
     private void Stack_Changed(object sender, RoutedEventArgs e)
@@ -537,7 +579,7 @@ public partial class MainWindow : Window
         UpdateTitle();
         UndoButton.IsEnabled = _session?.CanUndo == true;
         RedoButton.IsEnabled = _session?.CanRedo == true;
-        TakeNotesButton.Visibility = _session?.MelodyChanged == true ? Visibility.Visible : Visibility.Collapsed;
+        TakeNotesButton.Visibility = _session is { MelodyChanged: true, Project.Blank: false } ? Visibility.Visible : Visibility.Collapsed;
         _engraved?.Dispose();
         _engraved = null;
         Pages.Children.Clear();
