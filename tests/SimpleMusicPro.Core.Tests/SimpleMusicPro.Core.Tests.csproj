@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SimpleMusicPro.Core\SimpleMusicPro.Core.csproj" />
+    <ProjectReference Include="..\..\src\SimpleMusicPro.Pdf\SimpleMusicPro.Pdf.csproj" />
   </ItemGroup>
 
   <ItemGroup>

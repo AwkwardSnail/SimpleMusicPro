@@ -1,0 +1,240 @@
+<div class="window">
+    <!-- The toolbar: files, undo, and the length of the next strum or note. -->
+    <div class="toolbar">
+        <button @onclick="OpenMidiClick" title="Start a score from a MIDI file">Open MIDI…</button>
+        <button @onclick="OpenClick" title="Open a SimpleMusic Pro score (Ctrl+O)">Open…</button>
+        <button @onclick="() => Save()" disabled="@(_session is null)" title="Save the score to your downloads (Ctrl+S)">Save</button>
+        <button @onclick="ExportPdf" disabled="@(_session is null)" title="Save the finished score as a PDF">Export PDF…</button>
+        <span class="sep"></span>
+        <button @onclick="Undo" disabled="@(_session?.CanUndo != true)" title="Undo (Ctrl+Z)">Undo</button>
+        <button @onclick="Redo" disabled="@(_session?.CanRedo != true)" title="Redo (Ctrl+Y)">Redo</button>
+        <span class="sep"></span>
+        <span class="label">Length:</span>
+        <button class="@On(_auto)" @onclick='() => Toggle("auto")' title="The length comes from the shape clicked in a bar: a circle a beat, a square an eighth, a diamond a sixteenth">Auto</button>
+        @foreach (var (tag, name, tip) in new[] { (16, "Whole", "A whole note: a strum or a note that lasts the whole bar"), (8, "Half", "A half note"), (4, "Quarter", "A quarter note"), (2, "Eighth", "An eighth note"), (1, "Sixteenth", "A sixteenth note, the shortest") })
+        {
+            int t = tag;
+            <button class="radio @On(_lengthTag == t)" @onclick="() => ChooseLength(t)" title="@tip">@name</button>
+        }
+        <button class="@On(_dot && DotAllowed)" disabled="@(!DotAllowed)" @onclick='() => Toggle("dot")' title="Dotted: half as long again (for an eighth, a quarter or a half)">Dot</button>
+        <button class="@On(_rest)" @onclick='() => Toggle("rest")' title="Add a rest instead of a strum or a note">Rest</button>
+        <button class="@On(_accent)" @onclick='() => Toggle("accent")' title="Add the strum with an accent (&gt;)">Accent</button>
+        <span class="sep"></span>
+        <span class="label">Note:</span>
+        <button class="@On(_accidental == 1)" @onclick="() => Accidental(1)" title="A sharp on the next note, or on the note selected">♯</button>
+        <button class="@On(_accidental == -1)" @onclick="() => Accidental(-1)" title="A flat on the next note, or on the note selected">♭</button>
+        <button class="@On(_accidental == 0)" @onclick="() => Accidental(0)" title="A natural on the next note, or on the note selected (none of the key's sharps or flats)">♮</button>
+    </div>
+
+    <div class="main">
+        <!-- The control panel: the score's name and the staves of the stack. -->
+        <div class="panel">
+            <fieldset disabled="@(_session is null)">
+                <div class="head">Score</div>
+                <label class="dim" for="title">Title</label>
+                <input id="title" @bind="_title" @bind:after="HeadingChanged" />
+                <label class="dim" for="subtitle">Under the title</label>
+                <input id="subtitle" @bind="_subtitle" @bind:after="HeadingChanged" class="gap" />
+
+                <div class="head">Staves, top to bottom</div>
+                <label class="check gap"><input type="checkbox" checked="@_showChords" @onchange='e => StackChanged("chords", (bool)e.Value!)' /> Chord diagrams</label>
+                <label class="check"><input type="checkbox" checked="@_showRhythm" @onchange='e => StackChanged("rhythm", (bool)e.Value!)' /> Rhythm staff</label>
+                <div class="indent">
+                    <label class="dim" for="rhythmlabel">Name shown at the left</label>
+                    <input id="rhythmlabel" @bind="_rhythmLabel" @bind:after="HeadingChanged" class="gap" />
+                </div>
+                <label class="check"><input type="checkbox" checked="@_showVoice" @onchange='e => StackChanged("voice", (bool)e.Value!)' /> Voice staff (notes)</label>
+                <div class="indent">
+                    <label class="dim" for="track">From the MIDI track</label>
+                    <select id="track" value="@_track" @onchange="TrackChanged" class="gap">
+                        @for (int i = 0; i < _tracks.Count; i++)
+                        {
+                            <option value="@i">@_tracks[i]</option>
+                        }
+                    </select>
+                    @if (_session?.MelodyChanged == true)
+                    {
+                        <button class="gap" @onclick="TakeNotes" title="Put back the voice track's notes as they are in the MIDI file">Take the notes from the MIDI file</button>
+                    }
+                    <label class="check"><input type="checkbox" checked="@_showLyrics" disabled="@(!_showVoice)" @onchange='e => StackChanged("lyrics", (bool)e.Value!)' /> Words under it</label>
+                    @if (_hasWords)
+                    {
+                        <button class="gap" @onclick="TakeWords" title="Put the song's words from the MIDI file on the notes again">Take the words from the MIDI file</button>
+                    }
+                </div>
+                <label class="check"><input type="checkbox" checked="@_showTab" @onchange='e => StackChanged("tab", (bool)e.Value!)' /> TAB</label>
+                @if (_showTab && _session is not null)
+                {
+                    var instrument = _session.Instrument();
+                    <div class="indent">
+                        <label class="dim" for="instrument">Instrument</label>
+                        <select id="instrument" value="@instrument.Name" @onchange="InstrumentChanged">
+                            @foreach (var i in Instrument.All)
+                            {
+                                <option value="@i.Name">@i.Name</option>
+                            }
+                        </select>
+                        <label class="dim" for="tuning">Tuning</label>
+                        <select id="tuning" value="@(CustomTuning ? "custom" : "standard")" @onchange="TuningChanged">
+                            <option value="standard">Standard</option>
+                            <option value="custom">Custom</option>
+                        </select>
+                        @if (!CustomTuning)
+                        {
+                            <div class="dim gap">@StandardTuningText</div>
+                        }
+                        else
+                        {
+                            var tuning = _session.Tuning();
+                            @for (int s = 1; s <= instrument.Strings; s++)
+                            {
+                                int str = s, standard = instrument.Standard[s - 1];
+                                <div class="string-row">
+                                    <span class="dim">String @str</span>
+                                    <select value="@tuning[str - 1]" @onchange="e => StringTuningChanged(str, e)" aria-label="@($"String {str} tuned to")">
+                                        @for (int pitch = standard - 12; pitch <= standard + 7; pitch++)
+                                        {
+                                            <option value="@pitch">@Instrument.PitchName(pitch)</option>
+                                        }
+                                    </select>
+                                </div>
+                            }
+                        }
+                        <button class="gap" @onclick="TakeTab" title="Put a fret number under every note of the voice staff, in the place of the numbers there">Write the TAB from the notes</button>
+                    </div>
+                }
+
+                <p class="dim help">
+                    Places to add things show as shapes. Point at a bar of the voice or rhythm staff: one large
+                    circle stands for the whole bar. Point at it to show its halves (triangles), at a half to
+                    show its beats (squares), then eighths (diamonds) and sixteenths (small dots). Click a
+                    shape to put a note or strum there: with Auto on, as long as the shape stands for; else of
+                    the length chosen in the toolbar. What starts there already is replaced.
+                </p>
+                <p class="dim help">
+                    In the voice staff the large circle stands on the line or space under the mouse: that is the
+                    note added (with ♯, ♭ or ♮ if chosen). Click it once to pin the shapes there, then click the
+                    shape for the length you want; Esc lets go. Click a note to select it: ↑ and ↓ move it, ♯ ♭ ♮ change
+                    it, Delete takes it away; right-click for its length. A rest selected and deleted leaves its time
+                    empty, shown in red, to fill with notes.
+                </p>
+                <p class="dim help">
+                    Click a strum to select it; a length, Dot, Rest or Accent chosen then changes it.
+                    Right-click a strum for more, or press Delete.
+                </p>
+                <p class="dim help">
+                    To add a chord, click the shape in the chord row (it shows for a note or strum clicked, or
+                    a place pointed at in the rhythm staff) and pick a chord from the list, or type its name to
+                    find it. Chords stand at least a quarter note apart. Click a chord to change it; Delete
+                    takes it away.
+                </p>
+                <p class="dim help">
+                    With the TAB in the stack, each note put in the voice staff gets its fret number on the
+                    instrument as tuned. To put a number by hand, point at a bar of the TAB, click the circle on a
+                    string to pin it, click the shape for the place and type the fret; Enter keeps it. A number
+                    selected takes a length chosen in the toolbar.
+                </p>
+                <p class="dim help">
+                    To add words, click a note, then the shape under it, and type the syllable. Space goes on to
+                    the next note, a hyphen (-) joins the syllable to the next one, Enter finishes.
+                </p>
+            </fieldset>
+            <p class="dim help note">
+                A test version that runs in your browser. Your files stay on your computer: nothing is sent anywhere.
+                Save puts the score (with its MIDI file inside) in your downloads.
+            </p>
+        </div>
+
+        <!-- The preview: the pages as they will print, with the shapes over them. -->
+        <div class="preview">
+            @if (_session is null)
+            {
+                <div class="hint">Open a MIDI file to begin (Open MIDI…).</div>
+            }
+            <div class="pages">
+                @for (int p = 0; p < _svgs.Count; p++)
+                {
+                    int pg = p;
+                    var size = _engraved!.Pages[pg];
+                    <div class="page" data-page="@pg" style="width:@Px(size.Width * Scale);height:@Px(size.Height * Scale)">
+                        @_svgs[pg]
+                        <div class="overlay">
+                            @if (_selected is { } sel && sel.Page == pg)
+                            {
+                                <div class="selection" style="left:@Px(sel.Bounds.X * Scale);top:@Px(sel.Bounds.Y * Scale);width:@Px(sel.Bounds.Width * Scale);height:@Px(sel.Bounds.Height * Scale)"></div>
+                            }
+                            @foreach (var m in _marks.Where(m => m.Page == pg && m.Visible))
+                            {
+                                @RenderMark(m)
+                            }
+                            @foreach (var m in _hoverDots.Where(m => m.Page == pg && m.Visible))
+                            {
+                                @RenderMark(m)
+                            }
+                            @if (_hoverChordMark is { } hm && hm.Page == pg)
+                            {
+                                @RenderMark(hm)
+                            }
+                            @if (_box is { } b && b.Page == pg)
+                            {
+                                <input id="editbox" class="editbox @(b.Tab ? "fret" : "words")" maxlength="@(b.Tab ? 2 : 40)" aria-label="@b.Label"
+                                       style="left:@Px(b.X);top:@Px(b.Y);width:@Px(b.Width);font-size:@Px(b.FontSize)"
+                                       value="@b.Text" @oninput="e => b.Text = (string?)e.Value ?? string.Empty" @onfocusout="BoxLeft" />
+                            }
+                            @if (_picker is { } pk && pk.Page == pg)
+                            {
+                                <div class="popup" style="left:@Px(pk.X);top:@Px(pk.Y)">
+                                    <input id="chordfilter" aria-label="Chord name" value="@pk.Filter" @oninput="e => pk.Filter = (string?)e.Value ?? string.Empty" />
+                                    <div class="dim small">Type a name to narrow the list (Am, G7, D/F#). Enter takes the first.</div>
+                                    <div class="chords">
+                                        @{ var found = ChordLibrary.Search(pk.Filter).ToList(); }
+                                        @foreach (var shape in found)
+                                        {
+                                            string name = shape.Name;
+                                            <button class="chord @(name == pk.Current ? "current" : "")" title="@shape.ToString()" @onclick="() => PickChord(name)">
+                                                <span class="name">@name</span>
+                                                @ChordIconSvg(shape)
+                                            </button>
+                                        }
+                                        @if (found.Count == 0)
+                                        {
+                                            <div class="small">There is no diagram for “@pk.Filter.Trim()”. Enter writes the name without one.</div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            @if (_menu is { } mn && mn.Page == pg)
+                            {
+                                <div class="menu" style="left:@Px(mn.X);top:@Px(mn.Y)">
+                                    @foreach (var item in mn.Items)
+                                    {
+                                        if (item.Act is null) { <div class="line"></div> }
+                                        else { <button class="@(item.Checked ? "checked" : "")" @onclick="() => MenuPick(item)">@item.Label</button> }
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="status">@_status</div>
+
+    <InputFile id="midiInput" class="hidden" accept=".mid,.midi" OnChange="FilesChosen" />
+    <InputFile id="openInput" class="hidden" accept=".smpro,.mid,.midi" multiple OnChange="FilesChosen" />
+</div>
+
+@code {
+    private static string On(bool on) => on ? "on" : "";
+
+    private RenderFragment RenderMark(Mark m) => __builder =>
+    {
+        <div class="shape @(m.Red ? "red" : "") @(m.Clickable ? "" : "mark")" title="@m.Title" aria-label="@m.Title" role="@(m.Clickable ? "button" : null)"
+             style="left:@Px(m.X - m.Size / 2);top:@Px(m.Y - m.Size / 2);width:@Px(m.Size);height:@Px(m.Size)"
+             @onclick="() => { if (m.Clickable) m.Click?.Invoke(); }" @onmouseenter="() => m.Enter?.Invoke()">
+            @ShapeSvg(m.Shape, m.Size)
+        </div>
+    };
+}

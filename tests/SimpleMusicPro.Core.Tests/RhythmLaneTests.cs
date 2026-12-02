@@ -1,4 +1,5 @@
-using PdfEditor.Core;
+﻿using PdfEditor.Core;
+using SimpleMusicPro.Pdf;
 using SimpleMusicPro.Engraving;
 using SimpleMusicPro.Score;
 
@@ -45,7 +46,7 @@ public class RhythmLaneTests
         // The map knows where the beats between the notes are, for showing where a new strum would go.
         var bar = engraved.Bars.Single(b => b.Bar == 0);
         Assert.True(bar.XOf(0) < bar.XOf(4) && bar.XOf(4) < bar.XOf(8) && bar.XOf(8) < bar.XOf(12));
-        using var saved = PdfDocument.Open(engraved.Pdf.ToBytes());
+        using var saved = PdfDocument.Open(engraved.ToPdf().ToBytes());
         Assert.Contains("Gtr. 1", saved.GetPageText(0));
     }
 }

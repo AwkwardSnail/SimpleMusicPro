@@ -1,4 +1,5 @@
-using PdfEditor.Core;
+﻿using PdfEditor.Core;
+using SimpleMusicPro.Pdf;
 using SimpleMusicPro.Engraving;
 using SimpleMusicPro.Midi;
 using SimpleMusicPro.Score;
@@ -17,7 +18,7 @@ public class EngravingTests
     public void A_score_becomes_a_pdf_with_its_title_and_the_marks_of_its_notes()
     {
         var bars = Bars((0, 4, 60), (4, 4, 62), (8, 2, 64), (10, 2, 65), (12, 4, 67), (16, 16, 72));
-        using var doc = ScoreEngraver.Engrave(bars, new ScoreOptions { Title = "Little tune", Subtitle = "Somebody", Tempo = 100 });
+        using var doc = ScoreEngraver.Engrave(bars, new ScoreOptions { Title = "Little tune", Subtitle = "Somebody", Tempo = 100 }).ToPdf();
         Assert.Equal(1, doc.PageCount);
         using var saved = PdfDocument.Open(doc.ToBytes());
         string text = saved.GetPageText(0);
@@ -32,7 +33,7 @@ public class EngravingTests
     {
         // 200 bars of a rising and falling line: far more than a page holds.
         var notes = Enumerable.Range(0, 200 * 4).Select(i => (Start: i * 4, Length: 4, Pitch: 60 + i % 9)).ToArray();
-        using var doc = ScoreEngraver.Engrave(Bars(notes), new ScoreOptions { Title = "Scales" });
+        using var doc = ScoreEngraver.Engrave(Bars(notes), new ScoreOptions { Title = "Scales" }).ToPdf();
         Assert.InRange(doc.PageCount, 3, 12);
         using var saved = PdfDocument.Open(doc.ToBytes());
         // Every page but the last is full of music; the last holds what is left, at least one line.
@@ -44,7 +45,7 @@ public class EngravingTests
     {
         // Notes in bar 1 and bar 12, nothing between: ten bars of rest.
         var bars = Bars((0, 4, 60), (16 * 11, 4, 62));
-        using var doc = ScoreEngraver.Engrave(bars, new ScoreOptions());
+        using var doc = ScoreEngraver.Engrave(bars, new ScoreOptions()).ToPdf();
         using var saved = PdfDocument.Open(doc.ToBytes());
         Assert.Equal(1, doc.PageCount);
         Assert.Equal(12, bars.Count);

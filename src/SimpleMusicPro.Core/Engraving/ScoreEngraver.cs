@@ -1,4 +1,4 @@
-﻿using PdfEditor.Core;
+﻿using SimpleMusicPro.Drawing;
 using SimpleMusicPro.Glyphs;
 using SimpleMusicPro.Score;
 
@@ -54,14 +54,14 @@ public sealed record LaneBand(int Page, int FirstBar, int LastBar, LaneKind Lane
 /// <summary>A note, rest or strum as drawn, for finding it again under a click.</summary>
 public sealed record ItemMap(int Page, LaneKind Lane, int Bar, int Position, int Length, PdfRect Bounds, int String = 0);
 
-/// <summary>A score drawn as a PDF, with a map of where everything landed.</summary>
+/// <summary>A score drawn as pages (to be written out as a PDF or shown), with a map of where everything landed.</summary>
 public sealed class EngravedScore : IDisposable
 {
-    public required PdfDocument Pdf { get; init; }
+    public required IReadOnlyList<ScorePage> Pages { get; init; }
     public required IReadOnlyList<BarMap> Bars { get; init; }
     public required IReadOnlyList<LaneBand> Bands { get; init; }
     public required IReadOnlyList<ItemMap> Items { get; init; }
-    public void Dispose() => Pdf.Dispose();
+    public void Dispose() { }
 }
 
 /// <summary>
@@ -91,17 +91,17 @@ public static class ScoreEngraver
     private static readonly PathStyle Ink = new() { Fill = PdfColor.Black };
     private static readonly PdfColor White = new(255, 255, 255);
 
-    /// <summary>A score of one voice staff, made into a PDF (kept for callers that have bars alone).</summary>
-    public static PdfDocument Engrave(IReadOnlyList<Measure> measures, ScoreOptions options)
+    /// <summary>A score of one voice staff, drawn (kept for callers that have bars alone).</summary>
+    public static EngravedScore Engrave(IReadOnlyList<Measure> measures, ScoreOptions options)
     {
         var score = new ScoreDocument { Bars = measures, Title = options.Title, Subtitle = options.Subtitle, Tempo = options.Tempo };
-        return Engrave(score, options).Pdf;
+        return Engrave(score, options);
     }
 
-    /// <summary>A score made into a PDF, with the map of where its bars, staves and notes landed.</summary>
+    /// <summary>A score drawn as pages, with the map of where its bars, staves and notes landed.</summary>
     public static EngravedScore Engrave(ScoreDocument score, ScoreOptions options)
     {
-        var doc = PdfDocument.Create();
+        var drawn = new List<ScorePage>();
         double ss = options.StaffSpace;
         double left = options.Margin, right = options.PageWidth - options.Margin;
         bool rhythm = score.Rhythm is not null, voice = score.ShowVoice || !rhythm;
@@ -134,17 +134,15 @@ public static class ScoreEngraver
         var items = new List<ItemMap>();
         for (int p = 0; p < pages.Count; p++)
         {
-            doc.AddPage(options.PageWidth, options.PageHeight);
-            int page = doc.PageCount - 1;
-            var onPage = pages[p];
-            doc.Draw(page, canvas =>
-            {
-                if (page == 0) DrawHeading(canvas, score, options);
-                foreach (var line in onPage)
-                    DrawLine(canvas, page, line, score, voice, rhythm, options, left, bars, bands, items);
-            });
+            var sheet = new ScorePage(options.PageWidth, options.PageHeight);
+            drawn.Add(sheet);
+            int page = drawn.Count - 1;
+            var canvas = new ScoreCanvas(sheet);
+            if (page == 0) DrawHeading(canvas, score, options);
+            foreach (var line in pages[p])
+                DrawLine(canvas, page, line, score, voice, rhythm, options, left, bars, bands, items);
         }
-        return new EngravedScore { Pdf = doc, Bars = bars, Bands = bands, Items = items };
+        return new EngravedScore { Pages = drawn, Bars = bars, Bands = bands, Items = items };
     }
 
     private static bool HasHeading(ScoreDocument s) => s.Title.Length > 0 || s.Subtitle.Length > 0 || s.Tempo > 0;
@@ -468,7 +466,7 @@ public static class ScoreEngraver
 
     // ------------------------------------------------------------------ drawing
 
-    private static void DrawHeading(PageCanvas canvas, ScoreDocument s, ScoreOptions o)
+    private static void DrawHeading(ScoreCanvas canvas, ScoreDocument s, ScoreOptions o)
     {
         if (s.Title.Length > 0)
         {
@@ -482,7 +480,7 @@ public static class ScoreEngraver
         }
     }
 
-    private static void DrawLine(PageCanvas canvas, int page, LinePlan line, ScoreDocument score, bool voice, bool rhythm, ScoreOptions o, double left,
+    private static void DrawLine(ScoreCanvas canvas, int page, LinePlan line, ScoreDocument score, bool voice, bool rhythm, ScoreOptions o, double left,
                                  List<BarMap> barMaps, List<LaneBand> bands, List<ItemMap> itemMaps)
     {
         double ss = o.StaffSpace, top = line.StaffTop;
@@ -687,7 +685,7 @@ public static class ScoreEngraver
     }
 
     /// <summary>Several bars of rest as a thick bar across the middle line with a stroke at each end and the number above.</summary>
-    private static void DrawMultiRest(PageCanvas canvas, int bars, double barX, double width, double top, double ss)
+    private static void DrawMultiRest(ScoreCanvas canvas, int bars, double barX, double width, double top, double ss)
     {
         double x1 = barX + 1.2 * ss, x2 = barX + width - 1.2 * ss, mid = top + 2 * ss;
         canvas.Rectangle(x1, mid - 0.25 * ss, x2 - x1, 0.5 * ss, PdfColor.Black);
@@ -696,7 +694,7 @@ public static class ScoreEngraver
         DrawDigits(canvas, bars, barX + (width - DigitsWidth(bars) * ss) / 2, top - 1.4 * ss, ss, DigitsWidth(bars));
     }
 
-    private static void DrawDigits(PageCanvas canvas, int number, double x, double y, double ss, double width)
+    private static void DrawDigits(ScoreCanvas canvas, int number, double x, double y, double ss, double width)
     {
         string digits = number.ToString();
         double w = digits.Sum(d => Bravura.Get("timeSig" + d).Advance);
@@ -709,11 +707,11 @@ public static class ScoreEngraver
         }
     }
 
-    private static void Place(PageCanvas canvas, string glyph, double x, double y, double ss) =>
+    private static void Place(ScoreCanvas canvas, string glyph, double x, double y, double ss) =>
         canvas.PlacedPath(Bravura.Get(glyph).Steps, Ink, ss, x, y);
 
     /// <summary>Draws a note, chord or rest of the voice staff; returns the box it takes, for clicking.</summary>
-    private static PdfRect DrawItem(PageCanvas canvas, PlacedItem p, PlacedBar b, double x, double top, double ss, double barX, double barWidth)
+    private static PdfRect DrawItem(ScoreCanvas canvas, PlacedItem p, PlacedBar b, double x, double top, double ss, double barX, double barWidth)
     {
         var item = p.Item;
         if (item.IsRest)
@@ -760,10 +758,10 @@ public static class ScoreEngraver
         return bounds;
     }
 
-    private static void Ledger(PageCanvas canvas, double x, double y, double headWidth, double ss) =>
+    private static void Ledger(ScoreCanvas canvas, double x, double y, double headWidth, double ss) =>
         canvas.Line(new PdfPoint(x - LedgerExtension * ss, y), new PdfPoint(x + (headWidth + LedgerExtension) * ss, y), LedgerLine * ss);
 
-    private static void DrawBeam(PageCanvas canvas, List<PlacedItem> g, bool up, Func<PlacedItem, double> xOf, double top, double ss)
+    private static void DrawBeam(ScoreCanvas canvas, List<PlacedItem> g, bool up, Func<PlacedItem, double> xOf, double top, double ss)
     {
         double head = Bravura.Get("noteheadBlack").Advance;
         double StemX(PlacedItem p) => up ? xOf(p) + (head - Stem) * ss : xOf(p);
@@ -790,7 +788,7 @@ public static class ScoreEngraver
     }
 
     /// <summary>The primary beam across a group, and a second over runs of sixteenths (a lone sixteenth gets a short stub).</summary>
-    private static void BeamBars(PageCanvas canvas, List<(double StemX, int Flags)> stems, Func<double, double> line, bool up, double ss)
+    private static void BeamBars(ScoreCanvas canvas, List<(double StemX, int Flags)> stems, Func<double, double> line, bool up, double ss)
     {
         void Bar(double xa, double xb, int level)
         {
@@ -821,7 +819,7 @@ public static class ScoreEngraver
     /// Draws a strum of the rhythm staff: a slash with a stem up (hollow for a half or whole, no stem for a whole),
     /// its flag when not beamed, a dot, an accent below; or a rest. Returns the box it takes, for clicking.
     /// </summary>
-    private static PdfRect DrawHit(PageCanvas canvas, PlacedHit h, double x, double baseY, double ss)
+    private static PdfRect DrawHit(ScoreCanvas canvas, PlacedHit h, double x, double baseY, double ss)
     {
         if (h.Rest)
         {
@@ -866,7 +864,7 @@ public static class ScoreEngraver
     /// quarter a stem from just under the place's lowest number down past the TAB's lowest string, and a flag for an
     /// eighth or two for a sixteenth, or beams joining those of a beat; a dot after a dotted one.
     /// </summary>
-    private static void DrawTabRhythm(PageCanvas canvas, PlacedBar b, List<int> places, Dictionary<int, int> lengths, Func<int, double> xOf,
+    private static void DrawTabRhythm(ScoreCanvas canvas, PlacedBar b, List<int> places, Dictionary<int, int> lengths, Func<int, double> xOf,
         Func<int, double> lowestNumberY, double stemTop, double ss)
     {
         double stemEnd = stemTop + TabStemLength * ss;
@@ -907,7 +905,7 @@ public static class ScoreEngraver
     }
 
     /// <summary>An ellipse's outline, around a whole note's fret number.</summary>
-    private static void Circle(PageCanvas canvas, double cx, double cy, double rx, double ry, double width)
+    private static void Circle(ScoreCanvas canvas, double cx, double cy, double rx, double ry, double width)
     {
         const double k = 0.5523;   // a quarter of a circle as one Bézier curve
         canvas.Path([
@@ -920,7 +918,7 @@ public static class ScoreEngraver
     }
 
     /// <summary>The stems and beams of beamed strums: the stems end level, at a stem length above the slashes.</summary>
-    private static void DrawHitBeam(PageCanvas canvas, List<PlacedHit> g, Func<PlacedHit, double> xOf, double baseY, double ss)
+    private static void DrawHitBeam(ScoreCanvas canvas, List<PlacedHit> g, Func<PlacedHit, double> xOf, double baseY, double ss)
     {
         double half = 0.62 * ss, end = baseY - StemLength * ss;
         double StemX(PlacedHit h) => xOf(h) + SlashWidth * ss - Stem * ss;
@@ -969,7 +967,7 @@ public static class ScoreEngraver
     /// the nut or the first fret's number, a dot for each finger, a bar for a finger across strings, o over an open
     /// string and × over one not played). A name with no shape in the list is written alone. Returns the box it takes.
     /// </summary>
-    private static PdfRect DrawChord(PageCanvas canvas, string name, double cx, double top, double ss)
+    private static PdfRect DrawChord(ScoreCanvas canvas, string name, double cx, double top, double ss)
     {
         var style = new TextStyle { Size = (float)(ChordNameSize * ss), Bold = true };
         double nameWidth = canvas.MeasureText(name, style);
@@ -1027,7 +1025,7 @@ public static class ScoreEngraver
         ];
     }
 
-    private static void DrawHitTie(PageCanvas canvas, double x1, double x2, double baseY, double ss)
+    private static void DrawHitTie(ScoreCanvas canvas, double x1, double x2, double baseY, double ss)
     {
         double a = x1 + (SlashWidth / 2 + 0.2) * ss, b = x2 + (SlashWidth / 2 - 0.2) * ss, y = baseY + 0.8 * ss;
         double w = b - a, h = Math.Clamp(w * 0.1, 0.5 * ss, 0.8 * ss), t = -0.2 * ss;
@@ -1038,7 +1036,7 @@ public static class ScoreEngraver
             new('Z', default)], Ink);
     }
 
-    private static void DrawTies(PageCanvas canvas, PlacedItem p, double x1, double x2, double top, double ss, bool offLine)
+    private static void DrawTies(ScoreCanvas canvas, PlacedItem p, double x1, double x2, double top, double ss, bool offLine)
     {
         double head = Bravura.Get("noteheadBlack").Advance;
         bool above = !p.StemUp;   // a tie goes on the side away from the stem

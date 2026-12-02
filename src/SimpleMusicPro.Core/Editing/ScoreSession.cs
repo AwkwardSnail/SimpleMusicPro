@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using SimpleMusicPro.Midi;
 using SimpleMusicPro.Score;
 
@@ -36,6 +36,11 @@ public sealed class ScoreProject
     public List<int>? TabTuning { get; set; }
     /// <summary>Rests deleted from the voice staff: time left to fill (from, in sixteenths from the start, and how long).</summary>
     public List<MelodyGap> Gaps { get; set; } = [];
+    /// <summary>
+    /// The MIDI file itself (base64), kept in the score by the web version, where there are no folders to find it
+    /// in; null when the score only names its MIDI file.
+    /// </summary>
+    public string? MidiData { get; set; }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -67,6 +72,8 @@ public sealed class ScoreSession
 
     public ScoreProject Project { get; private set; } = new();
     public MidiFile? Midi { get; private set; }
+    /// <summary>The MIDI file's contents, when the score was started or opened from them.</summary>
+    public byte[]? MidiBytes { get; private set; }
     /// <summary>The MIDI file's full path.</summary>
     public string? MidiPath { get; private set; }
     /// <summary>Where the project was last saved or opened from; null for a new one.</summary>
@@ -78,10 +85,19 @@ public sealed class ScoreSession
     /// <summary>Starts a new score from a MIDI file, with the track that looks most like a melody as the voice staff.</summary>
     public static ScoreSession FromMidi(string path)
     {
-        var midi = MidiFile.Read(path);
-        var session = new ScoreSession { Midi = midi, MidiPath = Path.GetFullPath(path), Modified = true };
+        var session = FromMidi(File.ReadAllBytes(path), Path.GetFileName(path));
+        session.MidiPath = Path.GetFullPath(path);
         session.Project.MidiFile = session.MidiPath;
-        session.Project.Title = midi.Title.Length > 0 ? midi.Title : Path.GetFileNameWithoutExtension(path);
+        return session;
+    }
+
+    /// <summary>Starts a score from a MIDI file's contents (the name gives the title when the file has none).</summary>
+    public static ScoreSession FromMidi(byte[] data, string fileName)
+    {
+        var midi = MidiFile.Read(data);
+        var session = new ScoreSession { Midi = midi, MidiBytes = data, Modified = true };
+        session.Project.MidiFile = fileName;
+        session.Project.Title = midi.Title.Length > 0 ? midi.Title : Path.GetFileNameWithoutExtension(fileName);
         session.Project.VoiceTrack = MelodyTrack(midi);
         // The song's words, when the file has them, are put on the voice staff's notes to start with.
         var bars = session.Bars();
@@ -100,12 +116,49 @@ public sealed class ScoreSession
         {
             // Moved together with the project: look beside it.
             string beside = Path.Combine(folder, Path.GetFileName(project.MidiFile));
-            if (!File.Exists(beside)) throw new FileNotFoundException($"The MIDI file this score is made from, {Path.GetFileName(project.MidiFile)}, could not be found.", midiPath);
+            if (!File.Exists(beside))
+            {
+                // A score saved by the web version carries its MIDI file.
+                if (project.MidiData is not null)
+                {
+                    var carried = OpenFrom(File.ReadAllText(projectPath), null);
+                    carried.ProjectPath = Path.GetFullPath(projectPath);
+                    return carried;
+                }
+                throw new FileNotFoundException($"The MIDI file this score is made from, {Path.GetFileName(project.MidiFile)}, could not be found.", midiPath);
+            }
             midiPath = beside;
         }
         var midi = MidiFile.Read(midiPath);
+        project.MidiData = null;   // the MIDI file found is the one used
         project.VoiceTrack = Math.Clamp(project.VoiceTrack, 0, Math.Max(0, midi.Tracks.Count - 1));
         return new ScoreSession { Project = project, Midi = midi, MidiPath = midiPath, ProjectPath = Path.GetFullPath(projectPath) };
+    }
+
+    /// <summary>
+    /// Opens a saved score from its text: with the MIDI file it carries, or else the one given.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">The score carries no MIDI file and none was given.</exception>
+    public static ScoreSession OpenFrom(string json, byte[]? midiData)
+    {
+        var project = ScoreProject.FromJson(json);
+        byte[] data = project.MidiData is { } b64 ? Convert.FromBase64String(b64)
+            : midiData ?? throw new FileNotFoundException($"This score is made from the MIDI file {Path.GetFileName(project.MidiFile)}: open it with the score.");
+        var midi = MidiFile.Read(data);
+        project.MidiData = null;   // kept as bytes, not in the undo steps
+        project.VoiceTrack = Math.Clamp(project.VoiceTrack, 0, Math.Max(0, midi.Tracks.Count - 1));
+        return new ScoreSession { Project = project, Midi = midi, MidiBytes = data };
+    }
+
+    /// <summary>The score as the text of a .smpro file, carrying its MIDI file (as the web version saves it).</summary>
+    public string SaveWithMidi()
+    {
+        Project.MidiFile = Path.GetFileName(Project.MidiFile);
+        Project.MidiData = MidiBytes is null ? null : Convert.ToBase64String(MidiBytes);
+        string json = Project.ToJson();
+        Project.MidiData = null;   // not kept in memory, nor in the undo steps
+        Modified = false;
+        return json;
     }
 
     public void Save(string path)

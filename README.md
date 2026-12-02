@@ -21,8 +21,10 @@ Version 1 reads a MIDI file; chords are typed per bar (the diagram comes from a 
 ## Layout
 
 - `engine/` - the PDF engine, [PdfEngine](https://github.com/AwkwardSnail/PdfEngine), a git submodule. It draws the page. Clone with `git clone --recurse-submodules` (or run `git submodule update --init` afterwards).
-- `src/SimpleMusicPro.Core` - everything that is not the window: the music symbols (`Glyphs/`), and, as they are built, the MIDI reader, the score model and the engraving.
+- `src/SimpleMusicPro.Core` - everything that is not the window: the music symbols (`Glyphs/`), the MIDI reader, the score model, editing and the engraving. The engraving draws pages as lists of paths and text (`Drawing/`), with no PDF library, so the same code serves the desktop and the browser; `Drawing/` also writes them as SVG and as a plain PDF.
+- `src/SimpleMusicPro.Pdf` - the desktop's PDF output: the drawn pages written through the PDF engine.
 - `src/SimpleMusicPro.App` - the Windows program (WPF, .NET 10).
+- `src/SimpleMusicPro.Web` - the same editor in the browser (Blazor WebAssembly), a static site with no server: files are opened from the visitor's computer and saved as downloads (a saved score carries its MIDI file). A test version runs at https://fdimer.github.io/simplemusic-pro/app/.
 - `tests/SimpleMusicPro.Core.Tests` - xUnit tests.
 - `tools/GlyphExtractor` - reads the outlines of the music symbols out of `Bravura.otf` and writes `BravuraData.g.cs`. Run it only to change which symbols are carried; the font is not in this repository (download it from [steinbergmedia/bravura](https://github.com/steinbergmedia/bravura), `redist/otf/Bravura.otf`):
 
@@ -39,9 +41,11 @@ git clone --recurse-submodules https://github.com/AwkwardSnail/SimpleMusicPro.gi
 dotnet test SimpleMusicPro.sln
 ```
 
+The web version: `dotnet publish src/SimpleMusicPro.Web -c Release -o out`, then serve `out/wwwroot` as static files (set `<base href>` in its `index.html` to the folder it is served from).
+
 ## Privacy
 
-Like the other Awkward Snail programs, it collects no data and never goes online.
+Like the other Awkward Snail programs, it collects no data and never goes online. The web version runs entirely in the browser: the files it opens stay on the visitor's computer and nothing is sent anywhere.
 
 ## Licence
 

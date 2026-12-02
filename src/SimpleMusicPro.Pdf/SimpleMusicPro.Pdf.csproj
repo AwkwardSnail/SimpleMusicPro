@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The desktop's PDF output: the drawn pages written through the PDF engine (PDFium). The web version
+       does without it (SimpleMusicPro.Core has its own small PDF writer). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>SimpleMusicPro.Pdf</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SimpleMusicPro.Core\SimpleMusicPro.Core.csproj" />
+    <!-- The PDF engine, in its own repository and a git submodule here: clone with recurse-submodules,
+         or fetch it afterwards with git submodule update and its init option. -->
+    <ProjectReference Include="..\..\engine\src\PdfEditor.Core\PdfEditor.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,148 @@
+/* SimpleMusic Pro in the browser: the desktop app's look (dark, green, Atkinson Hyperlegible), calm and steady. */
+
+@font-face {
+    font-family: "Atkinson Hyperlegible Next";
+    src: url("../fonts/AtkinsonHyperlegibleNext-Regular.ttf") format("truetype");
+    font-weight: 400;
+}
+
+@font-face {
+    font-family: "Atkinson Hyperlegible Next";
+    src: url("../fonts/AtkinsonHyperlegibleNext-SemiBold.ttf") format("truetype");
+    font-weight: 600;
+}
+
+:root {
+    --bg: #0d0f0c;
+    --bar: #121510;
+    --line: #24301f;
+    --line-hover: #3a4d32;
+    --select: #1b2618;
+    --green: #7fdc8a;
+    --green-dim: #4f8a56;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--green);
+    font-family: "Atkinson Hyperlegible Next", "Segoe UI", sans-serif;
+    font-size: 15px;
+}
+
+.loading { padding: 3rem; text-align: center; color: var(--green-dim); }
+
+.window { display: flex; flex-direction: column; height: 100vh; }
+
+button, select, input {
+    font: inherit;
+    color: var(--green);
+    background: var(--bg);
+    border: 1px solid var(--line-hover);
+    border-radius: 4px;
+}
+
+button { padding: 3px 9px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--green-dim); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.on { background: var(--select); border-color: var(--green); }
+input, select { padding: 3px 6px; width: 100%; }
+input:focus, select:focus, button:focus-visible { outline: 1px solid var(--green); outline-offset: 0; }
+
+.toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+    padding: 7px 8px; background: var(--bar); border-bottom: 1px solid var(--line);
+}
+.toolbar .sep { width: 1px; height: 22px; background: var(--line-hover); margin: 0 6px; }
+.toolbar .label { margin: 0 4px 0 4px; }
+
+.main { flex: 1; display: flex; min-height: 0; }
+
+.panel {
+    width: 300px; flex: none; overflow-y: auto; padding: 12px 14px;
+    background: var(--bar); border-right: 1px solid var(--line);
+}
+.panel fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+.panel fieldset:disabled { opacity: 0.5; }
+.panel .head { font-weight: 600; margin: 0 0 8px; }
+.panel label { display: block; }
+.panel input, .panel select { margin: 2px 0 8px; }
+.panel .gap { margin-bottom: 14px; }
+.panel .indent { margin-left: 24px; }
+.panel .check { display: flex; align-items: center; gap: 7px; margin: 0 0 6px; cursor: pointer; }
+.panel .check input { width: auto; margin: 0; accent-color: var(--green-dim); }
+.panel button { display: block; margin: 2px 0 12px; text-align: left; }
+.panel .string-row { display: flex; align-items: center; gap: 8px; }
+.panel .string-row span { width: 70px; flex: none; }
+.panel .string-row select { margin: 2px 0; }
+.dim { color: var(--green-dim); }
+.help { line-height: 1.4; margin: 10px 0 0; }
+.help.note { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; }
+.small { font-size: 13px; }
+
+.preview { flex: 1; overflow: auto; position: relative; }
+.preview .hint { position: absolute; left: 0; right: 0; top: 120px; text-align: center; color: var(--green-dim); }
+.pages { display: flex; flex-direction: column; align-items: center; padding: 24px; gap: 24px; width: max-content; min-width: 100%; }
+.page { position: relative; background: #fff; border: 1px solid var(--line-hover); flex: none; }
+.page > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.overlay { position: absolute; inset: 0; }
+
+.selection {
+    position: absolute; border: 1.5px solid #2e9e4a; background: rgba(46, 158, 74, 0.16);
+    border-radius: 3px; pointer-events: none;
+}
+
+.shape { position: absolute; cursor: pointer; }
+.shape svg { display: block; overflow: visible; }
+.shape svg * { fill: rgba(46, 158, 74, 0.22); stroke: rgba(46, 158, 74, 0.6); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.shape:hover svg * { fill: rgba(46, 158, 74, 0.6); }
+.shape.red svg * { fill: rgba(194, 59, 59, 0.22); stroke: rgba(194, 59, 59, 0.6); }
+.shape.red:hover svg * { fill: rgba(194, 59, 59, 0.6); }
+.shape.mark { pointer-events: none; cursor: default; }
+
+.editbox {
+    position: absolute; z-index: 5; text-align: center; padding: 0 2px;
+    background: #fff; color: #000; border: 1.5px solid #2e9e4a; border-radius: 3px;
+}
+.editbox.words { font-family: "Times New Roman", Times, serif; }
+
+.popup {
+    position: absolute; z-index: 10; width: 560px; padding: 10px;
+    background: var(--bar); border: 1px solid var(--line-hover); border-radius: 6px;
+}
+.popup input { margin-bottom: 6px; }
+.popup .chords { display: flex; flex-wrap: wrap; max-height: 430px; overflow-y: auto; margin-top: 8px; }
+.popup .chord { width: 70px; margin: 3px; padding: 4px 2px; display: flex; flex-direction: column; align-items: center; }
+.popup .chord.current { border-color: #2e9e4a; }
+.popup .chord .name { font-weight: 600; font-size: 14px; }
+.chord-icon { margin-top: 2px; }
+.chord-icon line { stroke: var(--green); stroke-width: 1; }
+.chord-icon .ink { fill: var(--green); }
+.chord-icon .open { fill: none; stroke: var(--green); stroke-width: 1; }
+.chord-icon .fr { fill: var(--green); font-size: 9px; }
+
+.menu {
+    position: absolute; z-index: 10; min-width: 220px; padding: 4px 0;
+    background: var(--bar); border: 1px solid var(--line-hover); border-radius: 6px;
+}
+.menu button { display: block; width: 100%; text-align: left; border: none; border-radius: 0; background: none; padding: 4px 14px 4px 26px; }
+.menu button:hover { background: var(--select); }
+.menu button.checked::before { content: "✓"; position: absolute; margin-left: -16px; }
+.menu .line { height: 1px; background: var(--line); margin: 4px 0; }
+
+.status {
+    padding: 4px 10px; background: var(--bar); border-top: 1px solid var(--line);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 26px;
+}
+
+.hidden { display: none; }
+
+#blazor-error-ui {
+    display: none; position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
+    padding: 8px 14px; background: #3a1d1d; color: #f0c0c0;
+}
+#blazor-error-ui .dismiss { cursor: pointer; float: right; }
+#blazor-error-ui a { color: #f0c0c0; }

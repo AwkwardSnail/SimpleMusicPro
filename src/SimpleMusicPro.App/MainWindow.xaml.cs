@@ -9,6 +9,7 @@ using System.Windows.Shapes;
 using Microsoft.Win32;
 using SimpleMusicPro.Editing;
 using SimpleMusicPro.Engraving;
+using SimpleMusicPro.Pdf;
 using SimpleMusicPro.Score;
 
 namespace SimpleMusicPro.App;
@@ -125,9 +126,9 @@ public partial class MainWindow : Window
         try
         {
             // The finished score: empty bars in a row joined into one multi-bar rest.
-            using var finished = ScoreEngraver.Engrave(_session.Build(), new ScoreOptions());
-            finished.Pdf.Save(dialog.FileName);
-            Show($"Saved {System.IO.Path.GetFileName(dialog.FileName)}: {finished.Pdf.PageCount} page{(finished.Pdf.PageCount == 1 ? "" : "s")}.");
+            using var finished = ScoreEngraver.Engrave(_session.Build(), new ScoreOptions()).ToPdf();
+            finished.Save(dialog.FileName);
+            Show($"Saved {System.IO.Path.GetFileName(dialog.FileName)}: {finished.PageCount} page{(finished.PageCount == 1 ? "" : "s")}.");
         }
         catch (Exception ex)
         {
@@ -548,10 +549,11 @@ public partial class MainWindow : Window
         // While editing, every bar is drawn, empty or not, so each can take strums.
         _engraved = ScoreEngraver.Engrave(_score, new ScoreOptions { JoinEmptyBars = false, HideGaps = true });
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        for (int p = 0; p < _engraved.Pdf.PageCount; p++)
+        using var pdf = _engraved.ToPdf();
+        for (int p = 0; p < pdf.PageCount; p++)
         {
-            var size = _engraved.Pdf.GetPageSize(p);
-            var picture = _engraved.Pdf.Render(p, Scale * dpi, false);
+            var size = pdf.GetPageSize(p);
+            var picture = pdf.Render(p, Scale * dpi, false);
             var bitmap = BitmapSource.Create(picture.Width, picture.Height, 96 * dpi, 96 * dpi, PixelFormats.Bgr32, null, picture.Pixels, picture.Stride);
             bitmap.Freeze();
             var image = new Image { Source = bitmap, Width = size.Width * Scale, Height = size.Height * Scale };

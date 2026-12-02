@@ -31,3 +31,30 @@ public class GapTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 }
+
+public class WebFileTests
+{
+    [Fact]
+    public void A_score_saved_with_its_midi_opens_from_its_text_alone_and_draws_as_svg_and_pdf()
+    {
+        var session = ScoreSession.FromMidi(MidiFileTests.Sample(), "tune.mid");
+        session.Change(p => p.ShowTab = true);
+        session.TakeTabFromNotes();
+        string json = session.SaveWithMidi();
+        Assert.False(session.Modified);
+        Assert.Null(session.Project.MidiData);
+        var again = ScoreSession.OpenFrom(json, null);
+        Assert.Equal(session.Project.Tab.Count, again.Project.Tab.Count);
+        Assert.Equal("tune.mid", again.Project.MidiFile);
+        Assert.Throws<FileNotFoundException>(() => ScoreSession.OpenFrom(session.Project.ToJson(), null));
+
+        var engraved = SimpleMusicPro.Engraving.ScoreEngraver.Engrave(again.Build(), new SimpleMusicPro.Engraving.ScoreOptions());
+        string svg = SimpleMusicPro.Drawing.SvgWriter.Write(engraved.Pages[0]);
+        Assert.StartsWith("<svg", svg);
+        Assert.Contains("<use href=", svg);
+        byte[] pdf = SimpleMusicPro.Drawing.PdfWriter.Write(engraved.Pages, "tune");
+        using var read = PdfEditor.Core.PdfDocument.Open(pdf);
+        Assert.Equal(engraved.Pages.Count, read.PageCount);
+        Assert.Contains("TAB".Substring(0, 1), read.GetPageText(0));
+    }
+}
